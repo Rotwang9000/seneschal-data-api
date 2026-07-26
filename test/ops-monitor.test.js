@@ -14,7 +14,8 @@ import {
 	diffReports,
 	renderTelegramMessage,
 	sendTelegram,
-	runProbe
+	runProbe,
+	classifyTick
 } from '../src/ops-monitor.js';
 import { checkScript } from '../scripts/seneschal-ops-monitor.mjs';
 
@@ -550,5 +551,139 @@ describe('buildReport + diffReports with probes', () => {
 		expect(changes.some((c) => c.includes('Probe p1: failed → ok'))).toBe(true);
 		// Overall flips degraded→ok too.
 		expect(changes.some((c) => c.includes('Overall: degraded → ok'))).toBe(true);
+	});
+});
+
+// Regression cover for the 2026-07-18 silent outage: the crypto-recv
+// poller failed every 60s with HTTP 401 for 8 days while exiting 0, so
+// unit-state monitoring reported "all healthy" throughout.
+describe('classifyTick', () => {
+	const NOW = Date.parse('2026-07-26T11:30:00.000Z');
+	const tick = (over = {}) => JSON.stringify({
+		t: '2026-07-26T11:29:55.969Z',
+		level: 'info',
+		event: 'crypto_recv_tick',
+		settled: 0,
+		errors: 0,
+		byChain: { monero: { scanned: 0, errors: 0 }, zcash: { scanned: 0, errors: 0 } },
+		...over
+	});
+	const spec = { event: 'crypto_recv_tick', maxAgeSec: 300, assert: { errors: { max: 0 } } };
+
+	test('healthy tick is ok', () => {
+		const r = classifyTick({ lines: [tick()], spec, nowMs: NOW });
+		expect(r.status).toBe('ok');
+		expect(r.ageSec).toBe(4);
+	});
+
+	test('the 401 outage: errors>0 is failed, and the reason names the field', () => {
+		const r = classifyTick({ lines: [tick({ errors: 2 })], spec, nowMs: NOW });
+		expect(r.status).toBe('failed');
+		expect(r.reason).toContain('errors=2');
+		expect(r.reason).toContain('max 0');
+	});
+
+	test('idle-but-healthy box does not alarm (scanned=0, errors=0)', () => {
+		// Why this matters: asserting on throughput instead of errors would
+		// page every time no quotes were pending.
+		const r = classifyTick({
+			lines: [tick({ byChain: { zcash: { scanned: 0, errors: 0 } } })],
+			spec,
+			nowMs: NOW
+		});
+		expect(r.status).toBe('ok');
+	});
+
+	test('nested dotted paths are assertable', () => {
+		const r = classifyTick({
+			lines: [tick({ byChain: { zcash: { scanned: 0, errors: 1 } } })],
+			spec: { ...spec, assert: { 'byChain.zcash.errors': { max: 0 } } },
+			nowMs: NOW
+		});
+		expect(r.status).toBe('failed');
+		expect(r.reason).toContain('byChain.zcash.errors=1');
+	});
+
+	test('newest matching line wins', () => {
+		const older = tick({ t: '2026-07-26T11:20:00.000Z', errors: 5 });
+		const r = classifyTick({ lines: [older, tick()], spec, nowMs: NOW });
+		expect(r.status).toBe('ok');
+	});
+
+	test('a stopped poller reads as stale, with the age', () => {
+		const r = classifyTick({ lines: [tick({ t: '2026-07-26T10:00:00.000Z' })], spec, nowMs: NOW });
+		expect(r.status).toBe('stale');
+		expect(r.reason).toMatch(/5400s old/);
+	});
+
+	test('no matching event is unknown, not silently ok', () => {
+		const r = classifyTick({ lines: ['not json', tick({ event: 'other_tick' })], spec, nowMs: NOW });
+		expect(r.status).toBe('unknown');
+	});
+
+	test('non-JSON and systemd prefix lines are tolerated', () => {
+		const prefixed = `Jul 26 13:29:55 fin4 node[123]: ${tick()}`;
+		const r = classifyTick({ lines: ['-- Boot abc --', prefixed], spec, nowMs: NOW });
+		expect(r.status).toBe('ok');
+	});
+
+
+	test('array-shaped errors compare on length (private_watch_tick shape)', () => {
+		// private_watch_tick.errors is an array of messages; crypto_recv_tick.errors
+		// is a count. One spec form must cover both.
+		const empty = JSON.stringify({ t: '2026-07-26T11:29:55.969Z', event: 'pw', errors: [] });
+		const two = JSON.stringify({ t: '2026-07-26T11:29:55.969Z', event: 'pw', errors: ['a', 'b'] });
+		const s = { event: 'pw', maxAgeSec: 300, assert: { errors: { max: 0 } } };
+		expect(classifyTick({ lines: [empty], spec: s, nowMs: NOW }).status).toBe('ok');
+		const bad = classifyTick({ lines: [two], spec: s, nowMs: NOW });
+		expect(bad.status).toBe('failed');
+		expect(bad.reason).toContain('errors=2 (array)');
+	});
+
+	test('missing asserted field is a failure, not a pass', () => {
+		const r = classifyTick({ lines: [tick({ errors: undefined })], spec, nowMs: NOW });
+		expect(r.status).toBe('failed');
+		expect(r.reason).toContain('missing or non-numeric');
+	});
+});
+
+describe('buildReport / diffReports with tick assertions', () => {
+	const NOW = 1_779_605_000_000;
+
+	test('a failing tick alone flips overall to degraded', () => {
+		const r = buildReport({
+			units: { a: { status: 'ok' } },
+			scripts: { 'foo.mjs': { status: 'ok' } },
+			probes: { p1: { status: 'ok' } },
+			ticks: { 'crypto-recv-tick': { status: 'failed', reason: 'errors=2 exceeds max 0' } },
+			nowMs: NOW
+		});
+		expect(r.overall).toBe('degraded');
+		expect(r.summary).toContain('errors=2 exceeds max 0');
+	});
+
+	test('all-green summary counts ticks', () => {
+		const r = buildReport({
+			units: { a: { status: 'ok' } },
+			scripts: {},
+			probes: {},
+			ticks: { t1: { status: 'ok' }, t2: { status: 'ok' } },
+			nowMs: NOW
+		});
+		expect(r.overall).toBe('ok');
+		expect(r.summary).toContain('2 ticks');
+	});
+
+	test('ok→failed tick flip is reported as a change', () => {
+		const prev = buildReport({ units: {}, ticks: { t1: { status: 'ok' } }, nowMs: NOW });
+		const curr = buildReport({ units: {}, ticks: { t1: { status: 'failed', reason: 'errors=2 exceeds max 0' } }, nowMs: NOW + 1000 });
+		const changes = diffReports(prev, curr);
+		expect(changes.some((c) => c.includes('Tick t1: ok → failed'))).toBe(true);
+	});
+
+	test('a report written before ticks existed does not alert on their arrival', () => {
+		const prev = { overall: 'ok', units: {}, scripts: {}, probes: {}, summary: 'OK' };
+		const curr = buildReport({ units: {}, ticks: { t1: { status: 'ok' } }, nowMs: NOW });
+		expect(diffReports(prev, curr)).toEqual([]);
 	});
 });

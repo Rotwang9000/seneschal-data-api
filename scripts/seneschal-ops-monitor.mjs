@@ -30,6 +30,12 @@
 //                               fin1 tunnel forwards (monerod/zebra/
 //                               NFPT on loopback) + the public x402
 //                               paywall 402 challenge.
+//   SENESCHAL_OPS_TICKS       — JSON array of structured-log assertions
+//                               (see classifyTick in src/ops-monitor.js),
+//                               or "none" to disable. Defaults assert
+//                               errors==0 on the two poller ticks —
+//                               failures those units swallow while still
+//                               exiting 0, which unit state cannot see.
 //   SENESCHAL_OPS_STATE_FILE  — where to persist the last report
 //                               (default /var/lib/seneschal-ops-monitor/state.json)
 //   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID — optional alert sink.
@@ -53,7 +59,8 @@ import {
 	diffReports,
 	renderTelegramMessage,
 	sendTelegram,
-	runProbe
+	runProbe,
+	classifyTick
 } from '../src/ops-monitor.js';
 
 const DEFAULTS = Object.freeze({
@@ -87,6 +94,33 @@ const DEFAULTS = Object.freeze({
 		{ name: 'tunnel-nfpt', url: 'http://127.0.0.1:3555/health', expectBodyIncludes: ['"status":"healthy"'] },
 		{ name: 'paywall-402', url: 'https://api.seneschal.space/v1/q/xmr/height', expectStatus: 402, expectHeader: 'payment-required' }
 	],
+	// Structured-log assertions for failures that never reach systemd.
+	// The pollers catch their own errors, log a warn and exit 0 — so the
+	// unit looks healthy while the rail is dead (see classifyTick's
+	// comment for the 8-day 2026-07-18 outage this was added for).
+	// `errors` is the honest signal; throughput is not, because a poller
+	// with no pending quotes legitimately scans nothing.
+	TICKS: [
+		{
+			name: 'crypto-recv-tick',
+			unit: 'seneschal-crypto-recv-poller.service',
+			event: 'crypto_recv_tick',
+			// Timer is 60s; allow a couple of missed runs before calling it stale.
+			maxAgeSec: 300,
+			assert: { errors: { max: 0 } }
+		},
+		{
+			name: 'private-watch-tick',
+			unit: 'seneschal-private-watch-poller.service',
+			event: 'private_watch_tick',
+			// Timer is 180s.
+			maxAgeSec: 600,
+			// Deliberately NOT asserting webhooks_failed: a subscriber's
+			// endpoint being down is their outage, not ours, and paging on
+			// it would train everyone to ignore the watchdog.
+			assert: { errors: { max: 0 } }
+		}
+	],
 	STATE_FILE: '/var/lib/seneschal-ops-monitor/state.json'
 });
 
@@ -109,6 +143,40 @@ function parseUnitList(envValue) {
 function parseScriptList(envValue) {
 	if (!envValue) return DEFAULTS.SCRIPTS;
 	return envValue.split(',').map(s => s.trim()).filter(Boolean);
+}
+
+// SENESCHAL_OPS_TICKS mirrors SENESCHAL_OPS_PROBES: a JSON array of tick
+// specs, or the literal "none" to disable payload assertions (e.g. on a
+// box whose pollers don't run).
+function parseTickList(envValue) {
+	if (!envValue) return DEFAULTS.TICKS;
+	if (envValue.trim() === 'none') return [];
+	const parsed = JSON.parse(envValue);
+	if (!Array.isArray(parsed)) {
+		throw new TypeError('SENESCHAL_OPS_TICKS must be a JSON array of tick specs or "none"');
+	}
+	return parsed;
+}
+
+/**
+ * Read recent journal lines for one unit. Returns [] on any failure —
+ * a watchdog that crashes because journalctl hiccuped is worse than one
+ * that reports the tick as 'unknown'.
+ */
+export function readJournalLines(unit, sinceSec, { execImpl } = {}) {
+	const exec = execImpl ?? execFileSync;
+	try {
+		const out = exec('/usr/bin/journalctl', [
+			'-u', unit,
+			'--since', `-${sinceSec}s`,
+			'--no-pager',
+			'-o', 'cat'
+		], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 * 1024 * 1024 });
+		return out.split('\n').filter(Boolean);
+	}
+	catch {
+		return [];
+	}
 }
 
 // SENESCHAL_OPS_PROBES is a JSON array of probe specs (see runProbe's
@@ -198,6 +266,7 @@ async function main() {
 	const units = parseUnitList(process.env.SENESCHAL_OPS_UNITS);
 	const scripts = parseScriptList(process.env.SENESCHAL_OPS_SCRIPTS);
 	const probes = parseProbeList(process.env.SENESCHAL_OPS_PROBES);
+	const ticks = parseTickList(process.env.SENESCHAL_OPS_TICKS);
 	const stateFile = process.env.SENESCHAL_OPS_STATE_FILE ?? DEFAULTS.STATE_FILE;
 
 	const unitClassifications = {};
@@ -223,10 +292,23 @@ async function main() {
 	const probeOutcomes = await Promise.all(probes.map((p) => runProbe(p)));
 	probes.forEach((p, i) => { probeResults[p.name] = probeOutcomes[i]; });
 
+	// Read a window generous enough to contain several ticks, so a single
+	// missed run reads as 'stale' (with an age) rather than 'unknown'.
+	const tickResults = {};
+	for (const t of ticks) {
+		const windowSec = Math.max((t.maxAgeSec ?? 300) * 2, 600);
+		tickResults[t.name] = classifyTick({
+			lines: readJournalLines(t.unit, windowSec),
+			spec: t,
+			nowMs
+		});
+	}
+
 	const report = buildReport({
 		units: unitClassifications,
 		scripts: scriptChecks,
 		probes: probeResults,
+		ticks: tickResults,
 		nowMs
 	});
 
