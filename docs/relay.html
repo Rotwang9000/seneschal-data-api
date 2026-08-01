@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Seneschal — Private Transaction Relay (front-run protection)</title>
+<meta name="description" content="Submit a locally-signed Ethereum transaction privately — forwarded only to block builders (Flashbots, Titan + our own rbuilder), never the public mempool — so a sensitive tx (a bounty/CTF claim, a large approval revoke, a first-touch interaction, an NFT mint) can't be front-run. You keep custody. Pay-per-use via x402.">
+<link rel="preconnect" href="https://api.seneschal.space">
+<style>
+:root {
+	color-scheme: dark;
+	--bg:        #0d1117;
+	--panel:     #161b22;
+	--panel-2:   #1c2129;
+	--border:    #30363d;
+	--fg:        #e6edf3;
+	--muted:     #8b949e;
+	--accent:    #58a6ff;
+	--accent-2:  #79c0ff;
+	--good:      #3fb950;
+	--warn:      #d29922;
+	--bad:       #f85149;
+	--mono:      ui-monospace, "JetBrains Mono", Consolas, "Liberation Mono", monospace;
+}
+* { box-sizing: border-box }
+html, body { margin: 0; background: var(--bg); color: var(--fg) }
+body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; min-height: 100vh; padding: 1.5em 1em 4em }
+main { max-width: 1080px; margin: 0 auto }
+a { color: var(--accent); text-decoration: none }
+a:hover { text-decoration: underline }
+code, .mono { font-family: var(--mono); font-size: 0.92em }
+pre { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 0.9em 1em; overflow: auto; font-family: var(--mono); font-size: 0.85em; line-height: 1.45 }
+
+header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 1em; margin-bottom: 1.2em }
+header h1 { margin: 0; font-size: 1.4em; font-weight: 600 }
+header .sub { color: var(--muted); margin-top: .2em; font-size: 0.95em }
+header nav { display: flex; gap: 1em; font-size: 0.9em; flex-wrap: wrap }
+header nav a { color: var(--muted) }
+
+.intro { background: linear-gradient(180deg, rgba(63,185,80,0.08), rgba(63,185,80,0.0)); border: 1px solid var(--border); border-left: 3px solid var(--good); border-radius: 8px; padding: 1.1em 1.2em; margin-bottom: 1.2em }
+.intro h2 { margin: 0 0 .4em; font-size: 1.05em; color: var(--fg) }
+.intro p { margin: 0.4em 0; color: var(--muted) }
+.intro strong { color: var(--fg) }
+
+.grid { display: grid; gap: 1em; grid-template-columns: repeat(12, minmax(0, 1fr)) }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 1.1em 1.2em; min-width: 0 }
+.panel h2 { margin: 0 0 .8em; font-size: 0.85em; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted) }
+.panel.span-6 { grid-column: span 6 }
+.panel.span-7 { grid-column: span 7 }
+.panel.span-5 { grid-column: span 5 }
+.panel.span-12 { grid-column: span 12 }
+@media (max-width: 860px) { .panel.span-6, .panel.span-7, .panel.span-5 { grid-column: span 12 } }
+
+.lead-line { color: var(--muted); margin: 0 0 0.9em; font-size: 0.92em }
+ul.why { margin: 0.4em 0 0; padding-left: 1.2em; color: var(--muted) }
+ul.why li { margin: 0.35em 0 }
+ul.why strong { color: var(--fg) }
+
+.steps { counter-reset: step; list-style: none; margin: 0; padding: 0 }
+.steps li { position: relative; padding: 0 0 1em 2.4em; color: var(--muted) }
+.steps li::before { counter-increment: step; content: counter(step); position: absolute; left: 0; top: 0; width: 1.7em; height: 1.7em; border-radius: 50%; background: var(--panel-2); border: 1px solid var(--border); color: var(--accent-2); font-family: var(--mono); font-weight: 600; display: grid; place-items: center; font-size: 0.85em }
+.steps li strong { color: var(--fg) }
+
+.builders { display: flex; flex-wrap: wrap; gap: 0.5em; margin-top: 0.4em }
+.builder-pill { display: inline-flex; align-items: center; gap: 0.4em; padding: 0.25em 0.7em; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); font-size: 0.85em }
+.builder-pill .ours { color: var(--good); font-size: 0.72em; font-family: var(--mono); border: 1px solid var(--good); border-radius: 3px; padding: 0 0.3em }
+
+textarea { width: 100%; min-height: 90px; background: var(--panel-2); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 0.7em 0.8em; font-family: var(--mono); font-size: 0.85em; resize: vertical }
+button { background: var(--accent); color: #04101f; border: 0; border-radius: 6px; padding: 0.55em 1.1em; font-weight: 600; font-size: 0.92em; cursor: pointer }
+button:hover { background: var(--accent-2) }
+button:disabled { opacity: 0.5; cursor: default }
+.inspect-out { margin-top: 0.9em; display: none }
+.inspect-out.visible { display: block }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.2em 0.9em; font-size: 0.9em }
+.kv dt { color: var(--muted); font-size: 0.82em; text-transform: uppercase; letter-spacing: 0.03em }
+.kv dd { margin: 0; font-family: var(--mono); word-break: break-all }
+.ok-row { color: var(--good); font-weight: 600; margin-bottom: 0.5em }
+.bad-row { color: var(--bad); font-weight: 600; margin-bottom: 0.5em }
+.no-mempool { display: inline-block; margin-top: 0.6em; padding: 0.15em 0.6em; border-radius: 4px; background: rgba(63,185,80,.14); border: 1px solid var(--good); color: var(--good); font-size: 0.82em; font-family: var(--mono) }
+
+.price { font: 600 1.4em var(--mono); color: var(--accent-2) }
+.cta { background: linear-gradient(180deg, rgba(88,166,255,0.10), rgba(88,166,255,0.0)); border: 1px solid var(--border); border-left: 3px solid var(--accent) }
+
+footer { margin-top: 2em; color: var(--muted); font-size: 0.85em; text-align: center }
+footer a { color: var(--muted) }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+	<div>
+		<h1>Private Transaction Relay</h1>
+		<div class="sub">
+			Land a sensitive transaction without it ever touching the public mempool —
+			so it can't be front-run. From the
+			<a href="https://api.seneschal.space">Seneschal data API</a>.
+		</div>
+	</div>
+	<nav>
+		<a href="https://seneschal.space/">Home</a>
+		<a href="https://puzzle-risk.seneschal.space/">Puzzle Risk</a>
+		<a href="https://counter-mev.seneschal.space/">Counter-MEV</a>
+		<a href="https://docs.seneschal.space/">Docs</a>
+		<a href="https://api.seneschal.space/v1/private-relay/info">Raw JSON</a>
+	</nav>
+</header>
+
+<section class="intro">
+	<h2>What it does</h2>
+	<p>
+		Some transactions are <strong>too valuable to broadcast</strong>. The moment a
+		profitable or sensitive tx hits the public mempool, generalised front-runners
+		copy its calldata, bid higher gas and beat you to the block — claiming a
+		bounty/CTF prize you solved, sniping a mint, or sandwiching your swap.
+	</p>
+	<p>
+		This relay closes that window. You sign the transaction <strong>locally</strong>
+		and send us only the signed bytes; we forward them <strong>only to block
+		builders</strong> (Flashbots, Titan + our own <code>rbuilder</code>) and
+		<strong>never to the public mempool</strong>. There is nothing for a
+		front-runner to see. You keep custody throughout — we can't alter the tx
+		(any change breaks the signature) and never see your key.
+	</p>
+</section>
+
+<div class="grid">
+
+	<!-- Live inspect widget -->
+	<div class="panel span-7">
+		<h2>Try it — validate a signed tx (free)</h2>
+		<p class="lead-line">
+			Paste a <strong>locally-signed</strong> raw transaction (<code>0x…</code>).
+			We decode it, recover the sender, and show exactly which private builders
+			it <em>would</em> be relayed to — <strong>without relaying it</strong> and
+			without charge. Confirm the bytes are right before you pay to relay.
+		</p>
+		<textarea id="raw-input" placeholder="0x02f8... (paste a signed raw transaction; e.g. `cast mktx` / wallet.signTransaction output)"></textarea>
+		<div style="margin-top:0.7em"><button id="inspect-btn">Inspect (free)</button></div>
+		<div id="inspect-out" class="inspect-out"></div>
+	</div>
+
+	<!-- How it works -->
+	<div class="panel span-5">
+		<h2>How to claim privately</h2>
+		<ol class="steps">
+			<li><strong>Sign locally.</strong> Build &amp; sign your tx offline with your own wallet (viem, ethers, <code>cast mktx</code>…). Your key never leaves your machine.</li>
+			<li><strong>Validate (free).</strong> <code>GET /v1/private-relay/inspect?raw_tx=0x…</code> — or use the box on the left — to confirm sender/nonce/target.</li>
+			<li><strong>Relay (paid).</strong> <code>POST /v1/premium/private-relay</code> with an x402 payment and <code>{ raw_tx }</code>. We fan it out privately.</li>
+			<li><strong>Watch.</strong> We return the tx hash + which builders accepted it. It lands when one of them wins a block — no mempool exposure in between.</li>
+		</ol>
+		<span class="no-mempool" id="invariant-pill">public_mempool: false — always</span>
+	</div>
+
+	<!-- Builders + price -->
+	<div class="panel span-7">
+		<h2>Where your tx goes</h2>
+		<p class="lead-line">Live builder set (from <code>/v1/private-relay/info</code>). Our own rbuilder is marked <span style="color:var(--good)">ours</span>; the rest are major private-order-flow builders.</p>
+		<div class="builders" id="builders">loading…</div>
+		<p class="lead-line" style="margin-top:1em">It is <strong>never</strong> sent to a public node's <code>eth_sendRawTransaction</code>, so it cannot appear in the public mempool.</p>
+	</div>
+	<div class="panel span-5 cta">
+		<h2>Price</h2>
+		<div class="price" id="price">$0.50 / submission</div>
+		<div class="kv-sub" style="color:var(--muted);font-size:0.85em" id="price-sub">USDC on Base · no account, no API key</div>
+		<p class="lead-line" style="margin-top:0.9em">Pay-per-use over the <a href="https://docs.x402.org" target="_blank" rel="noopener">x402</a> protocol — one micropayment per private submission. Compatible clients (<code>@x402/fetch</code>) sign + retry automatically.</p>
+	</div>
+
+	<!-- Code examples -->
+	<div class="panel span-6">
+		<h2>Relay with x402 (JS)</h2>
+		<pre>import { wrapFetchWithPayment } from '@x402/fetch';
+import { createWalletClient, http } from 'viem';
+
+// 1. sign LOCALLY — your key never leaves here
+const rawTx = await wallet.signTransaction(txRequest);
+
+// 2. (optional) validate for free
+await fetch(
+  'https://api.seneschal.space/v1/private-relay/inspect'
+  + '?raw_tx=' + rawTx
+).then(r =&gt; r.json());
+
+// 3. relay privately (x402 pays $0.50)
+const f = wrapFetchWithPayment(fetch, payWallet);
+const res = await f(
+  'https://api.seneschal.space/v1/premium/private-relay',
+  { method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ raw_tx: rawTx }) }
+);
+const { tx_hash, accepted, public_mempool } = await res.json();
+// public_mempool === false, always</pre>
+	</div>
+	<div class="panel span-6">
+		<h2>Or from the shell</h2>
+		<pre># sign locally with foundry's cast
+RAW=$(cast mktx 0xTARGET "claim(bytes)" 0x… \
+  --private-key $KEY --rpc-url $RPC)
+
+# validate (free)
+curl "https://api.seneschal.space/v1/private-relay/inspect?raw_tx=$RAW"
+
+# relay (needs an x402-capable client to satisfy the 402)
+curl -X POST https://api.seneschal.space/v1/premium/private-relay \
+  -H 'content-type: application/json' \
+  -d "{\"raw_tx\":\"$RAW\"}"</pre>
+		<p class="lead-line" style="margin-top:0.6em"><strong>MCP</strong> (agents): <code>seneschal_private_relay</code> — <code>{ "view": "inspect", "raw_tx": "0x…" }</code> to preview for free; relay itself is the paid REST endpoint.</p>
+	</div>
+
+	<!-- Who & why -->
+	<div class="panel span-12">
+		<h2>Who uses it &amp; why</h2>
+		<ul class="why">
+			<li><strong>Puzzle / CTF / bounty solvers</strong> — claim a <a href="https://puzzle-risk.seneschal.space/">frontrun_bait</a> bounty without handing your solution to a mempool sniper. (This is the relay the puzzle-risk feed points to.)</li>
+			<li><strong>Anyone revoking approvals or rescuing funds</strong> — a wallet drainer watches the mempool for your rescue tx and races it; relay privately and it can't.</li>
+			<li><strong>Minters &amp; first-touchers</strong> — guaranteed-private submission for time-sensitive, copyable transactions.</li>
+			<li><strong>Searchers without their own builder relationships</strong> — borrow ours: one POST, fanned out to multiple builders, pay-per-use, no infra.</li>
+		</ul>
+		<p class="lead-line" style="margin-top:1em">
+			We relay your transaction <strong>as signed</strong> — we do not simulate or
+			endorse it. Inclusion is best-effort: a private tx only lands if one of the
+			builders above wins the block. It is never broadcast publicly regardless.
+		</p>
+	</div>
+
+</div>
+
+<footer>
+	<p>
+		Built on Seneschal's own builder fan-out (the same private-order-flow plumbing the
+		MEV bot uses), exposed as a pay-per-use service. Sign locally; never share a private key.
+	</p>
+	<p><a href="https://github.com/Rotwang9000/seneschal-data-api">Source on GitHub</a> · <a href="https://api.seneschal.space/v1/private-relay/info">/v1/private-relay/info</a></p>
+</footer>
+
+</main>
+
+<script>
+const API_BASE = 'https://api.seneschal.space';
+const fmtAddr = a => a ? a.slice(0, 8) + '…' + a.slice(-6) : '—';
+const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+async function loadInfo() {
+	try {
+		const r = await fetch(`${API_BASE}/v1/private-relay/info`, { headers: { accept: 'application/json' } });
+		if (!r.ok) throw new Error(`HTTP ${r.status}`);
+		const d = await r.json();
+		const el = document.getElementById('builders');
+		const bs = d.builders || [];
+		el.innerHTML = bs.length ? bs.map(b =>
+			`<span class="builder-pill">${escapeHtml(b.name || b.key)}${b.ours ? '<span class="ours">ours</span>' : ''}</span>`
+		).join('') : 'no builders configured';
+		if (d.price) {
+			document.getElementById('price').textContent = `${d.price} / submission`;
+		}
+	} catch (e) {
+		document.getElementById('builders').textContent = `could not load builder set (${e.message})`;
+	}
+}
+
+async function refreshPaywall() {
+	try {
+		const r = await fetch(`${API_BASE}/v1/paywall`, { headers: { accept: 'application/json' } });
+		if (!r.ok) return;
+		const p = await r.json();
+		if (!p || p.enabled === false) return;
+		const route = (p.routes || []).find(x => x.endpoint && x.endpoint.includes('/v1/premium/private-relay'));
+		if (route?.price) document.getElementById('price').textContent = `${route.price} / submission`;
+		const net = (p.network || 'eip155:8453').replace('eip155:8453', 'Base mainnet');
+		document.getElementById('price-sub').textContent = `USDC on ${net} · no account, no API key`;
+	} catch { /* leave defaults */ }
+}
+
+async function inspect() {
+	const btn = document.getElementById('inspect-btn');
+	const out = document.getElementById('inspect-out');
+	const raw = (document.getElementById('raw-input').value || '').trim();
+	out.classList.add('visible');
+	if (!raw) { out.innerHTML = '<div class="bad-row">Paste a signed raw transaction first.</div>'; return; }
+	btn.disabled = true;
+	out.innerHTML = '<div style="color:var(--muted)">decoding…</div>';
+	try {
+		const r = await fetch(`${API_BASE}/v1/private-relay/inspect?raw_tx=${encodeURIComponent(raw)}`, { headers: { accept: 'application/json' } });
+		const d = await r.json();
+		if (r.status === 400) { out.innerHTML = `<div class="bad-row">${escapeHtml(d.error?.message || 'invalid request')}</div>`; return; }
+		if (!d.ok) {
+			out.innerHTML = `<div class="bad-row">Not a valid signed transaction: ${escapeHtml(d.error || 'undecodable')}</div>`;
+			return;
+		}
+		const targets = (d.would_submit_to || []).map(b => `<span class="builder-pill">${escapeHtml(b.name || b.key)}${b.ours ? '<span class="ours">ours</span>' : ''}</span>`).join(' ');
+		out.innerHTML = `
+			<div class="ok-row">✓ Valid signed transaction — sender recovered</div>
+			<dl class="kv">
+				<dt>From</dt><dd>${escapeHtml(d.from)}</dd>
+				<dt>To</dt><dd>${escapeHtml(d.to || '(contract creation)')}</dd>
+				<dt>Nonce</dt><dd>${d.nonce ?? '—'}</dd>
+				<dt>Chain</dt><dd>${d.chain_id ?? '—'}</dd>
+				<dt>Type</dt><dd>${escapeHtml(d.type || '—')}</dd>
+				<dt>Value</dt><dd>${escapeHtml(d.value_wei || '0')} wei</dd>
+				<dt>Tx hash</dt><dd>${escapeHtml(d.hash)}</dd>
+			</dl>
+			<div style="margin-top:0.7em;color:var(--muted);font-size:0.85em">Would be relayed privately to:</div>
+			<div class="builders" style="margin-top:0.4em">${targets || '—'}</div>
+			<span class="no-mempool">public_mempool: false — paste-to-relay never broadcasts publicly</span>`;
+	} catch (e) {
+		out.innerHTML = `<div class="bad-row">Request failed: ${escapeHtml(e.message)}</div>`;
+	} finally {
+		btn.disabled = false;
+	}
+}
+
+document.getElementById('inspect-btn').addEventListener('click', inspect);
+loadInfo();
+refreshPaywall();
+</script>
+</body>
+</html>

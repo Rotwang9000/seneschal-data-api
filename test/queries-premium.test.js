@@ -6,8 +6,14 @@ import { describe, test, expect, beforeAll, afterAll } from '@jest/globals';
 import { openTestDb } from '../src/db.js';
 import {
 	getPremiumOpportunities,
+	getPremiumOpportunitiesSample,
+	getPremiumBuilderStatsSample,
+	roundToSignificant,
+	truncateAddress,
 	build7dMarketIntel,
-	buildOurAttemptIntel
+	buildOurAttemptIntel,
+	SAMPLE_OPPORTUNITY_ROWS,
+	SAMPLE_BUILDER_WINDOW_MS
 } from '../src/queries-premium.js';
 
 const NOW = 1_750_000_000_000;
@@ -212,5 +218,108 @@ describe('getPremiumOpportunities', () => {
 	test('honours the limit parameter even when more borrowers match', () => {
 		const feed = getPremiumOpportunities(db, { limit: 1 });
 		expect(feed.opportunities.length).toBe(1);
+	});
+});
+
+describe('implausible debt_usd guard', () => {
+	test('oracle-broken debt figures are flagged and EV-zeroed, so real rows lead', () => {
+		const db2 = openTestDb();
+		db2.prepare(`
+			INSERT INTO borrower_snapshots
+				(borrower_address, last_seen_ts, block_number, health_factor,
+				 total_collateral_usd, total_debt_usd, liquidatable)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`).run(BOR_A, NOW - 60_000, 25_000_000, 0.95, 10000, 9800, 1);
+		// Dead Morpho market reporting trillions of dollars of debt.
+		db2.prepare(`
+			INSERT INTO morpho_borrower_snapshots
+				(market_id, borrower_address, last_seen_ts, block_number,
+				 ltv, lltv, debt_usd, distance_to_liquidation)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`).run(MORPHO_MARKET, BOR_M, NOW - 60_000, 25_000_003, 2.0, 1.0, 5e12, 0);
+
+		const feed = getPremiumOpportunities(db2, {});
+		const garbage = feed.opportunities.find((r) => r.protocol === 'morpho');
+		const real = feed.opportunities.find((r) => r.protocol === 'aave');
+		expect(garbage.expected_value_usd).toBe(0);
+		expect(garbage.gross_bonus_usd).toBe(0);
+		expect(garbage.data_quality).toMatch(/implausible_debt_usd/);
+		expect(real.data_quality).toBeUndefined();
+		expect(real.expected_value_usd).toBeGreaterThan(0);
+		// The real position must outrank the flagged one.
+		expect(feed.opportunities.indexOf(real)).toBeLessThan(feed.opportunities.indexOf(garbage));
+
+		// And the redacted sample carries the flag through.
+		const s = getPremiumOpportunitiesSample(db2);
+		const sampleGarbage = s.opportunities.find((r) => r.protocol === 'morpho');
+		expect(sampleGarbage.data_quality).toMatch(/implausible_debt_usd/);
+		db2.close();
+	});
+});
+
+describe('sample redaction helpers', () => {
+	test('roundToSignificant rounds to 1 significant figure by default', () => {
+		expect(roundToSignificant(9834)).toBe(10000);
+		expect(roundToSignificant(125000)).toBe(100000);
+		expect(roundToSignificant(0.037)).toBe(0.04);
+		expect(roundToSignificant(-742)).toBe(-700);
+		expect(roundToSignificant(0)).toBe(0);
+		expect(roundToSignificant('junk')).toBe(0);
+	});
+
+	test('roundToSignificant honours a higher sig-figure count', () => {
+		expect(roundToSignificant(0.031415, 2)).toBe(0.031);
+		expect(roundToSignificant(9834, 2)).toBe(9800);
+	});
+
+	test('truncateAddress keeps 10 chars + ellipsis', () => {
+		expect(truncateAddress(BOR_A)).toBe('0xaaaaaaaa\u2026');
+		expect(truncateAddress('0xshort')).toBe('0xshort');
+		expect(truncateAddress(null)).toBe('');
+	});
+});
+
+describe('getPremiumOpportunitiesSample', () => {
+	test('returns a redacted live sample capped at SAMPLE_OPPORTUNITY_ROWS', () => {
+		const s = getPremiumOpportunitiesSample(db);
+		expect(s.sample).toBe(true);
+		expect(s.as_of_ms).toBe(NOW);
+		expect(s.opportunities.length).toBeGreaterThan(0);
+		expect(s.opportunities.length).toBeLessThanOrEqual(SAMPLE_OPPORTUNITY_ROWS);
+		expect(s.full_feed.endpoint).toContain('/v1/premium/opportunities');
+		expect(s.redaction.addresses).toMatch(/truncated/);
+	});
+
+	test('never leaks a full borrower address or exact dollar amount', () => {
+		const s = getPremiumOpportunitiesSample(db);
+		for (const row of s.opportunities) {
+			// Truncated: 10 chars + ellipsis, never a full 42-char address.
+			expect(row.borrower.length).toBeLessThanOrEqual(11);
+			expect(row.borrower).not.toMatch(/^0x[0-9a-f]{40}$/i);
+			// 1 significant figure: at most one leading non-zero digit.
+			const digits = String(Math.abs(Math.round(row.debt_usd))).replace(/0+$/, '');
+			expect(digits.length).toBeLessThanOrEqual(1);
+		}
+		// Redacted rows must not carry the paid-only annotations.
+		expect(s.opportunities[0].market_intel).toBeUndefined();
+		expect(s.opportunities[0].our_attempt_intel).toBeUndefined();
+		expect(s.market_intel).toBeUndefined();
+	});
+
+	test('keeps honest aggregate counts (network_status)', () => {
+		const s = getPremiumOpportunitiesSample(db);
+		expect(s.network_status.liquidations_observed_in_window).toBe(5);
+		expect(s.network_status.total_at_risk_seen).toBeGreaterThan(0);
+	});
+});
+
+describe('getPremiumBuilderStatsSample', () => {
+	test('missing shadow file yields an empty but well-shaped sample', async () => {
+		const s = await getPremiumBuilderStatsSample({ _shadowPath: '/nonexistent/shadow.jsonl' });
+		expect(s.sample).toBe(true);
+		expect(s.window_ms).toBe(SAMPLE_BUILDER_WINDOW_MS);
+		expect(s.total_slots).toBe(0);
+		expect(s.top_builders).toEqual([]);
+		expect(s.full_feed.endpoint).toContain('/v1/premium/builder-stats');
 	});
 });

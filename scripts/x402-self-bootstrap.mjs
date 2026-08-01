@@ -62,6 +62,7 @@ const PENNY_TARGETS = [
 	{ method: 'GET', path: '/v1/q/xmr/fee' },
 	{ method: 'GET', path: '/v1/q/xmr/last-block' },
 	{ method: 'GET', path: '/v1/q/zec/height' },
+	{ method: 'GET', path: '/v1/q/zec/pools' },
 	{ method: 'GET', path: '/v1/q/zec/mempool' },
 	{ method: 'GET', path: '/v1/q/zec/last-block' },
 	// DeFi facts — parameterless ones first, then the parameterised ones
@@ -74,14 +75,26 @@ const PENNY_TARGETS = [
 	{ method: 'GET', path: '/v1/q/builder-share?builder=titan' },
 	{ method: 'GET', path: '/v1/q/builder-bid?builder=titan&pct=50' },
 	{ method: 'GET', path: '/v1/q/cheapest-flashloan?asset=WETH' },
-	{ method: 'GET', path: '/v1/q/data-freshness?source=borrower_snapshot' }
+	{ method: 'GET', path: '/v1/q/data-freshness?source=borrower_snapshot' },
+	// Wallet-safety fact (Jul 2026): checks an address against the counter-MEV
+	// scanner. The zero address is a harmless representative argument.
+	{ method: 'GET', path: '/v1/q/address-risk?addr=0x0000000000000000000000000000000000000001' },
+	// Gas fact (Jul 2026): current + next-block base/blob fee from
+	// eth_feeHistory — companion to the fee-history.csv export.
+	{ method: 'GET', path: '/v1/q/base-fee' },
+	// Proposer-payment live tail (Jul 2026) — the board's "what the
+	// validator actually gets" request; history rides builder-bids.csv.
+	{ method: 'GET', path: '/v1/q/proposer-payment' }
 ];
 
 // Higher-priced premium feeds — only bootstrapped with --all-premium and a
 // raised --max-usd, since each is $0.05-$0.10.
 const PREMIUM_TARGETS = [
 	{ method: 'GET', path: '/v1/premium/builder-stats' },
-	{ method: 'GET', path: '/v1/premium/opportunities' }
+	{ method: 'GET', path: '/v1/premium/opportunities' },
+	{ method: 'GET', path: '/v1/premium/fee-history.csv?blocks=10' },
+	// Small window + jsonl exercises the Jul 2026 format param end-to-end.
+	{ method: 'GET', path: '/v1/premium/builder-bids.csv?window_ms=3600000&format=jsonl' }
 ];
 
 // The payments product family (--payments). Creating a watch needs a real

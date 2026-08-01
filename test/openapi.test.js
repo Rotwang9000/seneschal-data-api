@@ -117,6 +117,16 @@ describe('buildOpenApiDocument (paywall enabled)', () => {
 		expect(derive['x-payment-info']).toBeUndefined();
 		expect(derive.requestBody.content['application/json'].schema.required).toEqual(['chain']);
 	});
+
+	test('free premium-feed samples are listed auth-free', () => {
+		for (const p of ['/v1/premium/opportunities/sample', '/v1/premium/builder-stats/sample']) {
+			const op = doc.paths[p].get;
+			expect(op).toBeDefined();
+			expect(op.security).toEqual([]);
+			expect(op['x-payment-info']).toBeUndefined();
+			expect(op.description).toMatch(/before paying|paid/i);
+		}
+	});
 });
 
 describe('buildOpenApiDocument (paywall disabled)', () => {

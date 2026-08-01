@@ -135,6 +135,9 @@ footer a { color: var(--muted) }
 	</div>
 	<nav>
 		<a href="https://seneschal.space/">Home</a>
+		<a href="https://counter-mev.seneschal.space/">Counter-MEV</a>
+		<a href="https://board.seneschal.space/">Board</a>
+		<a href="https://status.seneschal.space/">Status</a>
 		<a href="https://docs.seneschal.space/">Docs</a>
 		<a href="https://docs.seneschal.space/paymaster.html">Paymaster</a>
 		<a href="https://docs.seneschal.space/#premium-tier-x402">Premium API</a>
@@ -204,6 +207,106 @@ footer a { color: var(--muted) }
 			<div class="op-value mono-sm" id="income-x402-status">—</div>
 			<div class="op-sub" id="income-x402-sub">$0.05/call · USDC on Base</div>
 		</div>
+	</div>
+</section>
+
+<!-- ── x402 demand funnel — challenges vs. settlements ──────────── -->
+<section id="x402-strip" class="operator-strip panel" style="display:none;border-left-color:#56d4dd">
+	<header class="operator-strip-head">
+		<h2 style="color:#56d4dd;margin:0">x402 demand &amp; conversion <span id="x402-window" class="kpi-sub" style="font-weight:400"></span></h2>
+		<span class="kpi-sub">counts only — no IP, no payer addresses</span>
+	</header>
+	<p style="color:var(--muted);margin:0.2em 0 0.9em;font-size:0.92em">
+		A <strong>402</strong> is the first leg of every x402 call: the server
+		answers &ldquo;payment required&rdquo; and hands over the machine-readable
+		price + schema. Indexers and AI crawlers fire these challenges purely to
+		<strong>catalogue</strong> the API and never pay &mdash; by design &mdash;
+		so a big challenge count means we&rsquo;re <em>discoverable</em>, not
+		broken. <strong>Paid calls</strong> (a settled 200 with an on-chain USDC
+		receipt) are the real conversion signal.
+	</p>
+	<div class="operator-tiles">
+		<div class="op-tile">
+			<div class="op-label">Challenges</div>
+			<div class="op-value" id="x402-challenges">—</div>
+			<div class="op-sub" id="x402-challenges-sub">402 payment-required handshakes</div>
+		</div>
+		<div class="op-tile">
+			<div class="op-label">Paid calls (settled)</div>
+			<div class="op-value" id="x402-settlements">—</div>
+			<div class="op-sub" id="x402-settlements-sub">200 + on-chain USDC receipt</div>
+		</div>
+		<div class="op-tile">
+			<div class="op-label">Conversion</div>
+			<div class="op-value mono-sm" id="x402-conversion">—</div>
+			<div class="op-sub" id="x402-conversion-sub">settled ÷ challenged</div>
+		</div>
+		<div class="op-tile">
+			<div class="op-label">Most-requested route</div>
+			<div class="op-value mono-sm" id="x402-top-route">—</div>
+			<div class="op-sub" id="x402-top-route-sub">by challenge volume</div>
+		</div>
+	</div>
+	<div id="x402-routes-wrap" style="overflow:auto;margin-top:1em;display:none">
+		<table>
+			<thead>
+				<tr><th>Route</th><th class="num">Challenges</th><th class="num">Paid</th><th class="num">Conv.</th></tr>
+			</thead>
+			<tbody id="x402-routes-rows"></tbody>
+		</table>
+	</div>
+</section>
+
+<!-- ── Notice board strip — paid bulletin demand + leaderboard ─── -->
+<section id="board-strip" class="operator-strip panel" style="display:none;border-left-color:#f5a623">
+	<header class="operator-strip-head">
+		<h2 style="color:#f5a623;margin:0">Notice board &mdash; what people pay to surface</h2>
+		<span class="kpi-sub"><a href="https://board.seneschal.space/" target="_blank" rel="noopener" style="color:var(--muted)">board.seneschal.space ↗</a></span>
+	</header>
+	<p style="color:var(--muted);margin:0.2em 0 0.9em;font-size:0.92em">
+		Anyone can post for <strong>free</strong>; attach USDC via x402 to
+		<strong>boost</strong> a notice up the board. That makes this a live
+		<em>demand signal</em> &mdash; feature requests, data asks, bounties and
+		agent services people care enough about to pay to surface. Boosts decay
+		gently so fresh asks can climb.
+	</p>
+	<div class="operator-tiles">
+		<div class="op-tile">
+			<div class="op-label">Live notices</div>
+			<div class="op-value" id="board-live">—</div>
+			<div class="op-sub">across all boards</div>
+		</div>
+		<div class="op-tile">
+			<div class="op-label">Boosted</div>
+			<div class="op-value" id="board-paid">—</div>
+			<div class="op-sub">paid to rank</div>
+		</div>
+		<div class="op-tile">
+			<div class="op-label">Board revenue</div>
+			<div class="op-value mono-sm" id="board-revenue">—</div>
+			<div class="op-sub">cumulative boosts (USDC)</div>
+		</div>
+		<div class="op-tile">
+			<div class="op-label">Top ask</div>
+			<div class="op-value mono-sm" id="board-top">—</div>
+			<div class="op-sub" id="board-top-sub">most-boosted notice</div>
+		</div>
+	</div>
+	<div id="board-top-wrap" style="overflow:auto;margin-top:1em;display:none">
+		<table>
+			<thead>
+				<tr><th class="num">#</th><th>Most-boosted notice</th><th>Board</th><th class="num">Boost</th></tr>
+			</thead>
+			<tbody id="board-top-rows"></tbody>
+		</table>
+	</div>
+	<div id="board-boards-wrap" style="overflow:auto;margin-top:1em;display:none">
+		<table>
+			<thead>
+				<tr><th>Board</th><th class="num">Live</th><th class="num">Boosted</th><th class="num">Revenue</th></tr>
+			</thead>
+			<tbody id="board-boards-rows"></tbody>
+		</table>
 	</div>
 </section>
 
@@ -931,6 +1034,142 @@ function renderIncome(d) {
 	}
 }
 
+// x402 demand funnel — challenges (402s) vs. settlements (paid 200s).
+// Backed by the `x402_demand` block folded into /v1/stats/overview.
+// Most challenges are indexers/crawlers cataloguing the API, so the
+// panel leads with that framing rather than implying lost sales.
+function renderX402Demand(d) {
+	const strip = document.getElementById('x402-strip');
+	const x = d?.x402_demand;
+	if (!x || x.enabled === false || !x.totals) {
+		strip.style.display = 'none';
+		return;
+	}
+	strip.style.display = '';
+
+	const t = x.totals;
+	const challenges = Number(t.challenges ?? 0);
+	const settlements = Number(t.settlements ?? 0);
+
+	document.getElementById('x402-window').textContent =
+		x.window_days ? `— last ${x.window_days} days` : '';
+
+	document.getElementById('x402-challenges').textContent = fmtNum(challenges);
+
+	const elSettled = document.getElementById('x402-settlements');
+	elSettled.textContent = fmtNum(settlements);
+	elSettled.className = 'op-value ' + (settlements > 0 ? 'good' : 'warn');
+
+	const elConv = document.getElementById('x402-conversion');
+	if (t.conversion_pct == null) {
+		elConv.textContent = '—';
+		elConv.className = 'op-value mono-sm';
+	} else {
+		elConv.textContent = `${t.conversion_pct}%`;
+		// A handful of paid calls is a real signal at this stage; colour
+		// any non-zero conversion green, zero as warn (probing only).
+		elConv.className = 'op-value mono-sm ' + (settlements > 0 ? 'good' : 'warn');
+	}
+
+	const routes = Array.isArray(x.top_routes) ? x.top_routes : [];
+	const top = routes[0];
+	const elTop = document.getElementById('x402-top-route');
+	const elTopSub = document.getElementById('x402-top-route-sub');
+	if (top) {
+		elTop.textContent = top.route;
+		elTopSub.textContent = `${fmtNum(top.challenges)} challenges · ${fmtNum(top.settlements)} paid`;
+	} else {
+		elTop.textContent = '—';
+		elTopSub.textContent = 'by challenge volume';
+	}
+
+	const wrap = document.getElementById('x402-routes-wrap');
+	const rows = document.getElementById('x402-routes-rows');
+	if (routes.length) {
+		wrap.style.display = '';
+		rows.innerHTML = routes.map(r => `
+			<tr>
+				<td><code>${escapeHtml(r.route)}</code></td>
+				<td class="num">${fmtNum(r.challenges)}</td>
+				<td class="num">${fmtNum(r.settlements)}</td>
+				<td class="num">${r.conversion_pct == null ? '—' : escapeHtml(r.conversion_pct + '%')}</td>
+			</tr>
+		`).join('');
+	} else {
+		wrap.style.display = 'none';
+		rows.innerHTML = '';
+	}
+}
+
+// Notice board demand + leaderboard. Backed by the `notice_board`
+// block in /v1/stats/overview (gateway.buildNoticeBoardStats), which
+// carries totals, per-board counts/revenue, and the cross-board
+// top-boosted notices. `weight_usd` values are already in dollars.
+function renderBoard(d) {
+	const strip = document.getElementById('board-strip');
+	const b = d?.notice_board;
+	if (!b || b.enabled === false || !b.totals) {
+		strip.style.display = 'none';
+		return;
+	}
+	strip.style.display = '';
+	const usd = (n) => '$' + Number(n ?? 0).toFixed(2);
+
+	const t = b.totals;
+	document.getElementById('board-live').textContent = fmtNum(Number(t.live ?? 0));
+	document.getElementById('board-paid').textContent = fmtNum(Number(t.paid ?? 0));
+	const rev = Number(t.weight_usd ?? 0);
+	const elRev = document.getElementById('board-revenue');
+	elRev.textContent = usd(rev);
+	elRev.className = 'op-value mono-sm ' + (rev > 0 ? 'good' : 'warn');
+
+	const top = Array.isArray(b.top) ? b.top : [];
+	const elTop = document.getElementById('board-top');
+	const elTopSub = document.getElementById('board-top-sub');
+	if (top[0]) {
+		elTop.textContent = top[0].title;
+		elTopSub.textContent = `${top[0].board} · ${usd(top[0].weight_usd)} · ${fmtNum(Number(top[0].boosts_count ?? 0))} boosts`;
+	} else {
+		elTop.textContent = '—';
+		elTopSub.textContent = 'most-boosted notice';
+	}
+
+	const topWrap = document.getElementById('board-top-wrap');
+	const topRows = document.getElementById('board-top-rows');
+	if (top.length) {
+		topWrap.style.display = '';
+		topRows.innerHTML = top.map((n, i) => `
+			<tr>
+				<td class="num">${i + 1}</td>
+				<td><a href="https://board.seneschal.space/?board=${encodeURIComponent(n.board)}#${encodeURIComponent(n.id)}" target="_blank" rel="noopener">${escapeHtml(n.title)}</a></td>
+				<td><code>${escapeHtml(n.board)}</code></td>
+				<td class="num">${escapeHtml(usd(n.weight_usd))}</td>
+			</tr>
+		`).join('');
+	} else {
+		topWrap.style.display = 'none';
+		topRows.innerHTML = '';
+	}
+
+	const boards = Array.isArray(b.boards) ? b.boards : [];
+	const bWrap = document.getElementById('board-boards-wrap');
+	const bRows = document.getElementById('board-boards-rows');
+	if (boards.length) {
+		bWrap.style.display = '';
+		bRows.innerHTML = boards.map((bd) => `
+			<tr>
+				<td><a href="https://board.seneschal.space/?board=${encodeURIComponent(bd.id)}" target="_blank" rel="noopener">${escapeHtml(bd.title || bd.id)}</a></td>
+				<td class="num">${fmtNum(Number(bd.live ?? 0))}</td>
+				<td class="num">${fmtNum(Number(bd.paid ?? 0))}</td>
+				<td class="num">${escapeHtml(usd(bd.weight_usd || 0))}</td>
+			</tr>
+		`).join('');
+	} else {
+		bWrap.style.display = 'none';
+		bRows.innerHTML = '';
+	}
+}
+
 // Private Watch tile — view-key payment monitoring. Backed by the
 // `private_watch` block in /v1/stats/overview, which the rest-server
 // folds in from the watch DB + live x402 paywall config.
@@ -1192,6 +1431,8 @@ async function refresh() {
 		lastOverview = d;
 		renderKpis(d);
 		renderIncome(d);
+		renderX402Demand(d);
+		renderBoard(d);
 		renderPrivateWatch(d);
 		renderOperator(d);
 		renderHfHistogram(d);

@@ -1,16 +1,22 @@
-# Systemd one-shot unit for the daily Seneschal Private Watch
-# encrypted backup. Paired with seneschal-backup.timer for the
-# schedule. Driven by an env file the operator owns (kept out of
-# git): /etc/seneschal/backup.env.
+# Systemd one-shot unit for the daily Seneschal (fin4) encrypted
+# backup. Paired with seneschal-backup.timer for the schedule.
+# Driven by an env file the operator owns (kept out of git):
+# /etc/seneschal/backup.env.
 #
-# This unit deliberately runs as root because (a) it needs read
-# access to /var/lib/seneschal/private-watch.db (owned by the API
-# service user) and (b) it reads the storagebox SSH key from
+# Scope (see seneschal-backup.sh / docs/OPS_BACKUP_RECOVERY.md): the
+# small SQLite state in /var/lib/seneschal-*, the SECRETS in
+# /etc/seneschal, the MEV-bot keys in /opt/mevbot/.env, and the
+# seneschal*/mevbot* systemd units — i.e. everything needed to rebuild
+# the box that is NOT code (git) or chains (/data, resyncable).
+#
+# This unit deliberately runs as root because (a) it needs read access
+# to /var/lib/seneschal-data-api/ (750 mevbot:mevbot) and the secret
+# files, and (b) it reads the storagebox SSH key from
 # /root/.ssh/id_ed25519. Everything else is locked down via the
 # sandboxing directives below.
 
 [Unit]
-Description=Seneschal — encrypted backup of the Private Watch DB to remote storage
+Description=Seneschal — encrypted backup of state + secrets to remote storage
 After=network-online.target
 Wants=network-online.target
 

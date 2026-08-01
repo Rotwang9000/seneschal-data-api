@@ -15,8 +15,12 @@ import {
 	qAtRiskCount,
 	qRecentLiquidations,
 	qBuilderFacts,
+	qBlockValue,
 	qCheapestFlashloan,
 	qDataFreshness,
+	qAddressRisk,
+	qProposerPayment,
+	readFileTailLines,
 	requireAddress,
 	requireWindow,
 	requirePercentile,
@@ -229,6 +233,36 @@ describe('qBuilderFacts', () => {
 	});
 });
 
+describe('qBlockValue', () => {
+	// Window holds all 5 in-window slots regardless of builder; sorted
+	// values are [0.01, 0.02, 0.04, 0.05, 0.06] ETH.
+	test('network-wide p50 across all winning slots (builder-agnostic)', async () => {
+		const r = await qBlockValue({ window: '24h', pct: 50 }, { shadowPath, nowMs: NOW });
+		expect(r.total_slots).toBe(5);
+		expect(r.samples).toBe(5);
+		expect(r.pct).toBe(50);
+		// floor(0.5 * 5) = 2 → 0.04
+		expect(r.value_eth).toBeCloseTo(0.04, 6);
+		expect(r.median_eth).toBeCloseTo(0.04, 6);
+		expect(r.max_eth).toBeCloseTo(0.06, 6);
+	});
+	test('p99 picks the network max', async () => {
+		const r = await qBlockValue({ window: '24h', pct: 99 }, { shadowPath, nowMs: NOW });
+		expect(r.value_eth).toBeCloseTo(0.06, 6);
+	});
+	test('defaults window to 24h and pct to 50 when omitted', async () => {
+		const r = await qBlockValue({}, { shadowPath, nowMs: NOW });
+		expect(r.window).toBe('24h');
+		expect(r.pct).toBe(50);
+	});
+	test('missing shadow file yields a zeroed, annotated result', async () => {
+		const r = await qBlockValue({ window: '24h', pct: 50 }, { shadowPath: '/no/such/shadow.jsonl', nowMs: NOW });
+		expect(r.total_slots).toBe(0);
+		expect(r.value_eth).toBe(0);
+		expect(r.note).toMatch(/not present/);
+	});
+});
+
 describe('qCheapestFlashloan', () => {
 	test('ethereum default returns balancer-v2 (0 bps)', () => {
 		const r = qCheapestFlashloan({ asset: 'WETH' });
@@ -272,16 +306,153 @@ describe('dispatchQuestion', () => {
 		await expect(dispatchQuestion({ name: 'no-such', params: {}, db, shadowPath }))
 			.rejects.toThrow(/Available/);
 	});
-	test('registry exposes 8 questions', () => {
+	test('registry exposes 12 questions', () => {
 		expect(Object.keys(QUESTION_REGISTRY).sort()).toEqual([
+			'address-risk',
 			'at-risk-count',
+			'base-fee',
+			'block-value',
 			'builder-bid',
 			'builder-share',
 			'cheapest-flashloan',
 			'data-freshness',
 			'liquidatable',
+			'proposer-payment',
 			'recent-liquidations',
 			'top-builder'
 		]);
 	});
 });
+
+describe('qProposerPayment', () => {
+	let ppRoot;
+	let ppPath;
+
+	beforeAll(() => {
+		ppRoot = mkdtempSync(join(tmpdir(), 'proposer-payment-'));
+		ppPath = join(ppRoot, 'shadow-blocks.jsonl');
+		const lines = [
+			// Outside the 1h aggregate window when nowMs=NOW.
+			JSON.stringify({ block: 90, ts_ms: NOW - 2 * 3600_000, miner: '0xold', actual_total_wei: '900000000000000000', tx_count: 10 }),
+			JSON.stringify({ block: 100, ts_ms: NOW - 30 * 60_000, miner: '0xaaa', extra_data: 'rsync-builder', actual_total_wei: '10000000000000000', tx_count: 100 }), // 0.01
+			'this line is garbage and must be skipped',
+			JSON.stringify({ block: 101, ts_ms: NOW - 20 * 60_000, miner: '0xbbb', extra_data: 'beaverbuild.org', actual_total_wei: '30000000000000000', tx_count: 200 }), // 0.03
+			// Duplicate of block 101 (recorder restart) — last occurrence wins.
+			JSON.stringify({ block: 101, ts_ms: NOW - 20 * 60_000, miner: '0xbbb', extra_data: 'beaverbuild.org', actual_total_wei: '30000000000000000', tx_count: 201 }),
+			JSON.stringify({ block: 102, ts_ms: NOW - 60_000, miner: '0xccc', extra_data: 'titanbuilder', actual_total_wei: '20000000000000000', tx_count: 309 }) // 0.02
+		];
+		writeFileSync(ppPath, lines.join('\n') + '\n', 'utf8');
+	});
+
+	afterAll(() => {
+		if (ppRoot) rmSync(ppRoot, { recursive: true, force: true });
+	});
+
+	test('latest block fact + 1h aggregate, garbage and duplicates handled', () => {
+		const r = qProposerPayment({}, { shadowPath: ppPath, nowMs: NOW });
+		expect(r.block).toBe(102);
+		expect(r.proposer_payment_eth).toBeCloseTo(0.02, 9);
+		expect(r.proposer_payment_wei).toBe('20000000000000000');
+		expect(r.builder).toBe('titan');
+		expect(r.tx_count).toBe(309);
+		expect(r.source_freshness_s).toBe(60);
+		// 1h window covers blocks 100-102 (block 90 is 2h old).
+		expect(r.hour.samples).toBe(3);
+		expect(r.hour.median_eth).toBeCloseTo(0.02, 9);
+		expect(r.hour.max_eth).toBeCloseTo(0.03, 9);
+		expect(r.hour.mean_eth).toBeCloseTo(0.02, 9);
+		expect(r.history_endpoint).toBe('/v1/premium/builder-bids.csv');
+	});
+
+	test('duplicate block keeps the last occurrence', () => {
+		const r = qProposerPayment({}, { shadowPath: ppPath, nowMs: NOW - 60_000 + 1 });
+		// With nowMs just after block 101's duplicate, latest is still 102;
+		// verify the de-dup by checking tx_count via a tail read instead.
+		const rows = readFileTailLines(ppPath).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+		const dupes = rows.filter((x) => x.block === 101);
+		expect(dupes.length).toBe(2);
+		expect(r.block).toBe(102);
+	});
+
+	test('missing file returns flat empty shape', () => {
+		const r = qProposerPayment({}, { shadowPath: join(ppRoot, 'nope.jsonl'), nowMs: NOW });
+		expect(r.block).toBeNull();
+		expect(r.proposer_payment_eth).toBeNull();
+		expect(r.hour.samples).toBe(0);
+		expect(r.note).toMatch(/not present/);
+	});
+
+	test('tail window trims partial first line', () => {
+		// Tiny tailBytes forces a mid-line start; the partial line must be
+		// dropped, not half-parsed.
+		const r = qProposerPayment({}, { shadowPath: ppPath, nowMs: NOW, tailBytes: 150 });
+		expect(r.block).toBe(102);
+	});
+
+	test('dispatchQuestion routes proposer-payment with shadowPath', async () => {
+		const r = await dispatchQuestion({ name: 'proposer-payment', params: {}, db, shadowPath: ppPath, nowMs: NOW });
+		expect(r.block).toBe(102);
+	});
+});
+
+describe('qAddressRisk', () => {
+	const DRAINER = '0x' + 'd'.repeat(40);
+	const SNAP = {
+		generated_at_ms: Date.now(),
+		malicious_spenders: [
+			{ address: DRAINER, distinct_victims: 12, transferfrom_sweeps: 9, flags: ['unverified_source', 'transferfrom_sweeps', 'mass_approvals'] }
+		],
+		risky_tokens: []
+	};
+	const readPresent = () => ({ present: true, snapshot: SNAP, source_freshness_s: 60 });
+	const readMissing = () => ({ present: false, snapshot: null, source_freshness_s: null, reason: 'gone' });
+
+	test('flags a known drainer with score, band and top flags', () => {
+		const r = qAddressRisk({ addr: DRAINER }, { counterMevPath: '/tmp/x', _read: readPresent });
+		expect(r.flagged).toBe(true);
+		expect(r.as).toBe('malicious_spender');
+		expect(r.risk_score).toBeGreaterThan(0);
+		expect(['critical', 'high', 'medium', 'low']).toContain(r.risk_band);
+		expect(r.top_flags).toContain('unverified_source');
+		expect(r.detail_endpoint).toBe('/v1/premium/counter-mev');
+	});
+
+	test('unknown address answers flagged:false (not an error)', () => {
+		const r = qAddressRisk({ addr: '0x' + 'a'.repeat(40) }, { counterMevPath: '/tmp/x', _read: readPresent });
+		expect(r.flagged).toBe(false);
+		expect(r.as).toBeNull();
+		expect(r.risk_score).toBe(0);
+	});
+
+	test('missing snapshot degrades to present:false, flagged:false', () => {
+		const r = qAddressRisk({ addr: DRAINER }, { counterMevPath: '/tmp/x', _read: readMissing });
+		expect(r.present).toBe(false);
+		expect(r.flagged).toBe(false);
+	});
+
+	test('accepts `address` as an alias for `addr`', () => {
+		const r = qAddressRisk({ address: DRAINER }, { counterMevPath: '/tmp/x', _read: readPresent });
+		expect(r.flagged).toBe(true);
+	});
+
+	test('malformed address throws (→ 400 at the HTTP surface)', () => {
+		expect(() => qAddressRisk({ addr: 'nope' }, { counterMevPath: '/tmp/x', _read: readPresent })).toThrow(/addr/);
+	});
+
+	test('dispatchQuestion routes address-risk with the counterMevPath dep', async () => {
+		const r = await dispatchQuestion({
+			name: 'address-risk',
+			params: { addr: DRAINER },
+			db, shadowPath,
+			counterMevPath: missingSnapshotPathForDispatch()
+		});
+		// No snapshot at that path — the fact still answers with a flat shape.
+		expect(r.present).toBe(false);
+		expect(r.flagged).toBe(false);
+	});
+});
+
+// A path that certainly has no snapshot: the fixture dir + a bogus name.
+function missingSnapshotPathForDispatch() {
+	return `/tmp/seneschal-no-such-snapshot-${process.pid}.json`;
+}

@@ -244,30 +244,110 @@ export async function runProbe(probe, { fetchImpl } = {}) {
 	}
 }
 
+/** Read a dotted path ("byChain.zcash.errors") out of a parsed object. */
+function readPath(obj, path) {
+	return path.split('.').reduce((acc, k) => (acc == null ? acc : acc[k]), obj);
+}
+
+/**
+ * Classify the newest structured log line a unit emitted, so the watchdog
+ * can see failures that never reach systemd.
+ *
+ * Why this exists: a timer-driven poller that catches its own errors, logs
+ * a warn and exits 0 looks *perfect* to unit-state monitoring. On
+ * 2026-07-18 an NFPT key rotation left `seneschal-crypto-recv-poller`
+ * failing every 60s with HTTP 401 for both XMR and ZEC — the crediting
+ * rail was dead for 8 days while the watchdog reported "all healthy"
+ * every 10 minutes, because the unit kept exiting 0. The `/health` probe
+ * did not help either: NFPT exempts /health from API-key validation, so
+ * it answered "healthy" to a dead credential.
+ *
+ * Note this asserts on `errors`, NOT on throughput: `scanned` is
+ * legitimately 0 whenever no quotes are pending, so a "nothing scanned"
+ * alarm would cry wolf on an idle but perfectly healthy box.
+ *
+ * @param {object}   args
+ * @param {string[]} args.lines   journal lines, oldest first (non-JSON tolerated)
+ * @param {object}   args.spec    { event, maxAgeSec, assert: { 'dotted.path': {max?, min?} } }
+ *                                asserted values may be numbers or arrays
+ *                                (an array is compared on its length)
+ * @param {number}   args.nowMs
+ * @returns {{status: 'ok'|'failed'|'stale'|'unknown', reason: string, ageSec?: number}}
+ */
+export function classifyTick({ lines = [], spec, nowMs }) {
+	let latest = null;
+	for (const line of lines) {
+		const start = line.indexOf('{');
+		if (start === -1) continue;
+		let obj;
+		try { obj = JSON.parse(line.slice(start)); }
+		catch { continue; }
+		if (obj?.event === spec.event) latest = obj;
+	}
+
+	if (!latest) {
+		return { status: 'unknown', reason: `no '${spec.event}' line in the journal window` };
+	}
+
+	const tMs = Date.parse(latest.t ?? '');
+	const ageSec = Number.isFinite(tMs) ? Math.round((nowMs - tMs) / 1000) : null;
+	if (spec.maxAgeSec && ageSec != null && ageSec > spec.maxAgeSec) {
+		return { status: 'stale', reason: `newest '${spec.event}' is ${ageSec}s old (max ${spec.maxAgeSec}s)`, ageSec };
+	}
+
+	for (const [path, rule] of Object.entries(spec.assert ?? {})) {
+		const raw = readPath(latest, path);
+		// The two pollers disagree on shape: crypto_recv_tick.errors is a
+		// count, private_watch_tick.errors is an array of messages. Both
+		// mean "how much went wrong", so compare on length for arrays and
+		// let one spec form cover both.
+		const value = Array.isArray(raw) ? raw.length : raw;
+		const shown = Array.isArray(raw) ? `${value} (array)` : `${value}`;
+		if (typeof value !== 'number') {
+			return { status: 'failed', reason: `'${path}' missing or non-numeric in '${spec.event}'`, ageSec };
+		}
+		if (rule.max != null && value > rule.max) {
+			return { status: 'failed', reason: `${path}=${shown} exceeds max ${rule.max}`, ageSec };
+		}
+		if (rule.min != null && value < rule.min) {
+			return { status: 'failed', reason: `${path}=${shown} below min ${rule.min}`, ageSec };
+		}
+	}
+
+	const asserted = Object.keys(spec.assert ?? {}).join(', ') || 'presence';
+	return { status: 'ok', reason: `'${spec.event}' ${ageSec}s old, ${asserted} within bounds`, ageSec };
+}
+
 /**
  * Build the overall watchdog report from a map of per-unit
- * classifications + per-script presence checks + per-probe results.
+ * classifications + per-script presence checks + per-probe results
+ * + per-tick structured-log assertions.
  * Returns:
  *   { overall: "ok"|"degraded", units: {...}, scripts: {...},
- *     probes: {...}, summary: "human-readable one-liner" }
+ *     probes: {...}, ticks: {...}, summary: "human-readable one-liner" }
  */
-export function buildReport({ units = {}, scripts = {}, probes = {}, nowMs }) {
+export function buildReport({ units = {}, scripts = {}, probes = {}, ticks = {}, nowMs }) {
 	const unitEntries = Object.entries(units);
 	const scriptEntries = Object.entries(scripts);
 	const probeEntries = Object.entries(probes);
+	const tickEntries = Object.entries(ticks);
 	const anyBad = (entries) => entries.some(([, v]) => v.status !== 'ok');
-	const overall = (anyBad(unitEntries) || anyBad(scriptEntries) || anyBad(probeEntries)) ? 'degraded' : 'ok';
+	const overall = (anyBad(unitEntries) || anyBad(scriptEntries) || anyBad(probeEntries) || anyBad(tickEntries))
+		? 'degraded'
+		: 'ok';
 
 	const failingUnits = unitEntries.filter(([, v]) => v.status === 'failed').map(([k]) => k);
 	const staleUnits = unitEntries.filter(([, v]) => v.status === 'stale').map(([k]) => k);
 	const unknownUnits = unitEntries.filter(([, v]) => v.status === 'unknown').map(([k]) => k);
 	const missingScripts = scriptEntries.filter(([, v]) => v.status !== 'ok').map(([k]) => k);
 	const failingProbes = probeEntries.filter(([, v]) => v.status !== 'ok').map(([k]) => k);
+	const failingTicks = tickEntries.filter(([, v]) => v.status !== 'ok').map(([k]) => k);
 
 	let summary;
 	if (overall === 'ok') {
 		const probePart = probeEntries.length ? ` + ${probeEntries.length} probes` : '';
-		summary = `OK · ${unitEntries.length} units + ${scriptEntries.length} scripts${probePart} healthy`;
+		const tickPart = tickEntries.length ? ` + ${tickEntries.length} ticks` : '';
+		summary = `OK · ${unitEntries.length} units + ${scriptEntries.length} scripts${probePart}${tickPart} healthy`;
 	}
 	else {
 		const parts = [];
@@ -276,6 +356,13 @@ export function buildReport({ units = {}, scripts = {}, probes = {}, nowMs }) {
 		if (unknownUnits.length) parts.push(`${unknownUnits.length} unknown (${unknownUnits.join(', ')})`);
 		if (missingScripts.length) parts.push(`${missingScripts.length} script(s) missing (${missingScripts.join(', ')})`);
 		if (failingProbes.length) parts.push(`${failingProbes.length} probe(s) failing (${failingProbes.join(', ')})`);
+		if (failingTicks.length) {
+			// Include the reason inline: a tick failure names the exact
+			// field that went out of bounds (e.g. "errors=2 exceeds max 0"),
+			// which is the whole point of asserting on the payload.
+			const detail = failingTicks.map((k) => `${k}: ${ticks[k]?.reason ?? '—'}`).join('; ');
+			parts.push(`${failingTicks.length} tick assertion(s) failing (${detail})`);
+		}
 		// Defensive: if we somehow flipped to degraded with no
 		// recognised buckets, surface that explicitly rather than
 		// printing "DEGRADED · " (the bug the watchdog itself caught
@@ -290,6 +377,7 @@ export function buildReport({ units = {}, scripts = {}, probes = {}, nowMs }) {
 		units,
 		scripts,
 		probes,
+		ticks,
 		summary,
 		generatedAtMs: nowMs
 	});
@@ -336,6 +424,14 @@ export function diffReports(prev, curr) {
 		const p = prev.probes?.[k]?.status ?? 'ok';
 		const c = curr.probes?.[k]?.status ?? 'ok';
 		if (p !== c) changes.push(`Probe ${k}: ${p} → ${c} (${curr.probes?.[k]?.reason ?? '—'})`);
+	}
+	const allTickKeys = new Set([...Object.keys(prev.ticks ?? {}), ...Object.keys(curr.ticks ?? {})]);
+	for (const k of allTickKeys) {
+		// Same "arrival is not an alert" rule as probes: reports written
+		// before tick assertions existed have no `ticks` key at all.
+		const p = prev.ticks?.[k]?.status ?? 'ok';
+		const c = curr.ticks?.[k]?.status ?? 'ok';
+		if (p !== c) changes.push(`Tick ${k}: ${p} → ${c} (${curr.ticks?.[k]?.reason ?? '—'})`);
 	}
 	return changes;
 }

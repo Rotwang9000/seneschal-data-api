@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gopher over HTTPS — token-cheap discovery for AI agents | Seneschal</title>
+<meta name="description" content="A tiny, open convention: serve a Gopher menu over HTTPS at /.well-known/agent.gopher so AI agents can discover your MCP/agent services in a few hundred bytes instead of parsing multi-KB HTML or JSON. How to read it, and how to set up your own.">
+<link rel="canonical" href="https://seneschal.space/gopher">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Seneschal">
+<meta property="og:url" content="https://seneschal.space/gopher">
+<meta property="og:title" content="Gopher over HTTPS — token-cheap discovery for AI agents">
+<meta property="og:description" content="Serve a Gopher menu over HTTPS at /.well-known/agent.gopher. Agents discover your services in a few hundred bytes. Here's how to read one and how to publish your own.">
+<meta property="og:image" content="https://seneschal.space/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Gopher over HTTPS — token-cheap discovery for AI agents">
+<meta name="twitter:description" content="A drill-down service index in a few hundred bytes. Read one, or publish your own at /.well-known/agent.gopher.">
+<meta name="twitter:image" content="https://seneschal.space/og.png">
+<style>
+:root {
+	--bg: #fff;
+	--ink: #111;
+	--muted: #666;
+	--brand: #1462b3;
+	--brand-deep: #0d3a6d;
+	--accent: #9d6cff;
+	--good: #1a7a3a;
+	--warn: #b35900;
+	--soft: #f4f6fb;
+	--soft-2: #eef2f8;
+	--card-border: #d9e0ec;
+}
+* { box-sizing: border-box }
+body { font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; max-width: 56em; margin: 2em auto; padding: 0 1.1em; color: var(--ink); background: var(--bg) }
+h1 { font-weight: 600; margin: 0 0 .1em; font-size: 1.7em }
+h2 { font-weight: 600; font-size: 1.2em; margin-top: 2em }
+h3 { font-weight: 600; font-size: 0.95em; margin: 1.2em 0 0.2em; text-transform: uppercase; letter-spacing: 0.04em; color: #555 }
+code { background:#f4f4f4; padding: 1px 5px; border-radius: 3px; font-size: 0.92em; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace }
+pre { background: #f6f8fc; border: 1px solid var(--card-border); padding: 0.9em 1em; border-radius: 6px; overflow-x: auto; font-size: 0.85em; line-height: 1.45; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace }
+pre code { background: transparent; padding: 0 }
+a { color: var(--brand) }
+.muted { color: var(--muted); font-size: 0.92em }
+.lead { font-size: 1.14em; line-height: 1.5; margin: 0.5em 0 0.4em; color: #1c1c1c }
+.lead strong { font-weight: 600 }
+.crumbs { font-size: 0.85em; color: var(--muted); margin: 0 0 0.6em }
+.crumbs a { color: var(--muted) }
+.hero { background: linear-gradient(135deg, var(--brand) 0%, var(--brand-deep) 100%); color: #fff; padding: 1.5em 1.6em 1.3em; border-radius: 10px; margin: 1.1em 0 1.5em }
+.hero p { margin: 0.5em 0 0 }
+.hero code { background: rgba(255,255,255,.18); color: #fff }
+.hero a { color: #cfe3ff }
+.hero a.cta { display: inline-block; background: #fff; color: var(--brand); padding: 0.55em 1em; border-radius: 4px; text-decoration: none; font-weight: 600; margin: 0.9em 0.5em 0 0 }
+.hero a.cta:hover { background: #f0f0f0 }
+.hero a.alt { display: inline-block; border: 1px solid rgba(255,255,255,.4); padding: 0.55em 1em; border-radius: 4px; text-decoration: none; margin: 0.9em 0 0 }
+.hero a.alt:hover { background: rgba(255,255,255,.1) }
+.why { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.9em; margin: 1em 0 1.4em; padding: 0; list-style: none }
+.why li { background: var(--soft); border: 1px solid var(--card-border); border-radius: 8px; padding: 0.9em 1em }
+.why b { display: block; color: var(--brand); margin: 0 0 0.25em; font-size: 0.95em }
+.why span { font-size: 0.9em; color: #333 }
+table.fmt { border-collapse: collapse; width: 100%; margin: 0.6em 0 0; font-size: 0.9em }
+table.fmt th, table.fmt td { text-align: left; padding: 0.4em 0.6em; border-bottom: 1px solid var(--card-border); vertical-align: top }
+table.fmt th { color: #555; font-weight: 600; font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.03em }
+table.fmt td code { font-weight: 600 }
+.tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 1em; margin: 1em 0 }
+.tabs > div { background: var(--soft); border: 1px solid var(--card-border); border-radius: 8px; padding: 0.6em 1em 1em }
+.tabs h3 { margin-top: 0.8em }
+.note { background: #fff8e6; border: 1px solid #e8d6a3; border-left: 4px solid var(--warn); padding: 0.6em 0.9em; border-radius: 4px; font-size: 0.9em; margin: 0.9em 0; color: #5a3d00 }
+.row { display: flex; gap: 0.6em; flex-wrap: wrap; margin: 0.9em 0 }
+.row a { padding: 0.45em 0.85em; border: 1px solid #ccc; border-radius: 4px; text-decoration: none; background: #fafafa; font-size: 0.92em }
+.row a:hover { background: #f0f0f0 }
+footer { margin-top: 2.4em; padding-top: 1em; border-top: 1px solid var(--card-border) }
+@media (max-width: 33em) { .tabs { grid-template-columns: 1fr } }
+</style>
+</head>
+<body>
+
+<p class="crumbs"><a href="https://seneschal.space/">Seneschal</a> &rsaquo; Gopher over HTTPS</p>
+
+<h1>Gopher over HTTPS</h1>
+<p class="lead">A tiny, open convention for <strong>machine-readable service discovery</strong>: serve a 1991-vintage <a href="https://datatracker.ietf.org/doc/html/rfc1436">Gopher</a> menu over plain HTTPS at <code>/.well-known/agent.gopher</code>. An AI agent learns what you offer — and drills into only the branch it needs — in a <strong>few hundred bytes</strong> instead of parsing a multi-kilobyte HTML page or JSON index.</p>
+
+<div class="hero">
+<p style="font-size:1.05em">It is a cheap <em>table of contents</em> an agent reads <strong>before</strong> it connects — a typed, navigable cousin of <a href="https://llmstxt.org">llms.txt</a>. Not a replacement for MCP: MCP (JSON-RPC, full input schemas) is how you <em>call</em> a tool; this is how an agent <em>finds</em> it.</p>
+<p style="margin-top:0.4em;font-size:0.95em;color:#cfe0ff">Seneschal runs it live, including a terse mirror of the official MCP registry.</p>
+<a class="cta" href="/gopher/browse.html">Browse it in your web browser &raquo;</a>
+<a class="alt" href="https://seneschal.space/.well-known/agent.gopher">View raw menu</a>
+<a class="alt" href="https://seneschal.space/.well-known/agent.gopher?format=html">As HTML</a>
+<a class="alt" href="https://seneschal.space/.well-known/agent.gopher?format=json">As JSON</a>
+</div>
+
+<h2>Why bother — the numbers</h2>
+<p>Tokens are money and latency. A discovery format should be terse and let an agent fetch <em>only</em> the branch it cares about. Gopher's menu line does both. Measured on Seneschal's real directory:</p>
+<ul class="why">
+	<li><b>Minimal syntax</b><span>A line is just <code>&lt;type&gt;&lt;label&gt;TAB&lt;selector&gt;</code> — no braces, no angle brackets, no repeated keys. The compact menu is ~20% smaller than classic Gopher, ~29% smaller than equivalent JSON, ~32% smaller than minimal HTML.</span></li>
+	<li><b>Progressive disclosure</b><span>Typed lines let an agent walk the tree. Reaching one project's live MCP endpoint costs <strong>~973 bytes / ~244 tokens over two requests</strong>, versus ~5&nbsp;KB (~1,250 tokens) to pull a whole index in one shot — roughly <strong>5&times; cheaper</strong> for a targeted lookup.</span></li>
+	<li><b>Registry mirror: 87% smaller</b><span>The same 30 servers from the official MCP registry render as <strong>~2.9&nbsp;KB</strong> here versus <strong>~24&nbsp;KB</strong> of raw registry JSON — the JSON carries <code>$schema</code>, versions and <code>_meta</code> timestamps an agent browsing "what exists and where" doesn't need.</span></li>
+	<li><b>Nothing exotic</b><span>It is just an HTTPS <code>GET</code> returning <code>Content-Type: application/gopher</code>. No new port, no <code>gopher://</code> client, no dependency. TLS already supplies host + port, so those redundant fields are dropped.</span></li>
+</ul>
+<p class="muted">"Tokens" are estimated as bytes&nbsp;/&nbsp;4 — a stable proxy for the ordering, not an exact tokeniser count. The win is in <em>discovery</em>; tool <em>results</em> should stay JSON, where you want the schema and types.</p>
+
+<h2>See it live</h2>
+<p>This is exactly what <code>GET https://seneschal.space/.well-known/agent.gopher</code> returns today:</p>
+<pre><code>iAgent/MCP services — terse index for machines (Gopher-over-HTTPS).	
+iLines are &lt;type&gt;&lt;label&gt;TAB&lt;selector&gt;. Type 1 = drill in, 0 = read, h = URL.	
+i	
+1Seneschal — Monero/Zcash payment webhooks + Ethereum data	/.well-known/agent/seneschal
+1FlashBank — non-custodial flash loans + P2P term loans	/.well-known/agent/flashbank
+1winbit32 — agent-facing private payments (FROST co-sign)	/.well-known/agent/winbit32
+1secresea — privacy NFT marketplace (Zcash shielded)	/.well-known/agent/secresea
+1MCP registry — live mirror of the official registry	/.well-known/agent/registry
+i	
+0about — what this directory is and why	/.well-known/agent/about
+0agents — how to consume it over HTTPS	/.well-known/agent/agents
+.</code></pre>
+<p class="muted">A leading <code>1</code> means "submenu — <code>GET</code> this selector to drill in". The menu ends with a line containing only a dot. Add <code>?format=json</code> or <code>?format=html</code> to any node for the same content in another shape.</p>
+
+<h2>Browse it — a Gopher client in a web page</h2>
+<p>You don't need a <code>gopher://</code> client or even <code>curl</code>. There's a tiny <a href="/gopher/browse.html">in-browser Gopher client</a>: type any domain and it fetches that site's <code>/.well-known/agent.gopher</code> and renders it as clickable HTML — a drill-down tree on the left, submenus and text leaves in the main pane, with hops straight to a neighbour's directory. The address bar shows the <code>gopher://host/…</code> hierarchy, not the underlying URL. It opens on Seneschal's tree; point it at <code>winbit32.com</code> or <code>flashbank.net</code> to watch cross-site discovery work. (It reads each card <strong>directly from your browser — no proxy</strong>, so a site must allow cross-origin reads; Seneschal and its neighbours do.)</p>
+<div class="row">
+<a href="/gopher/browse.html" style="background:#e7f1ff;border-color:#1462b3;color:#1462b3"><strong>Open the web Gopher browser &raquo;</strong></a>
+</div>
+
+<h2>How to read one (for agents)</h2>
+<ol>
+	<li><code>GET</code> the selector path over HTTPS. The root is always <code>/.well-known/agent.gopher</code>.</li>
+	<li>Split the body on newlines. Each non-empty line is <code>&lt;type&gt;&lt;label&gt;TAB&lt;selector&gt;</code>: the first character is the <em>type</em>, then the display label, a single TAB, then the selector.</li>
+	<li>Act on the type:</li>
+</ol>
+<table class="fmt">
+	<thead><tr><th>Type</th><th>Meaning</th><th>What an agent does</th></tr></thead>
+	<tbody>
+		<tr><td><code>1</code></td><td>submenu (directory)</td><td><code>GET</code> the selector to drill in</td></tr>
+		<tr><td><code>0</code></td><td>text leaf</td><td><code>GET</code> the selector and read it</td></tr>
+		<tr><td><code>h</code></td><td>external link</td><td>selector is <code>URL:https://…</code> — follow it</td></tr>
+		<tr><td><code>i</code></td><td>info</td><td>presentational only — ignore for navigation</td></tr>
+		<tr><td><code>7</code></td><td>search</td><td>append a query to the selector</td></tr>
+		<tr><td><code>3</code></td><td>error</td><td>—</td></tr>
+	</tbody>
+</table>
+<p>A line that is only <code>.</code> ends the menu (RFC 1436). One-liner to see the whole tree:</p>
+<pre><code>curl -s https://seneschal.space/.well-known/agent.gopher
+curl -s https://seneschal.space/.well-known/agent/registry   # drill into the MCP registry mirror</code></pre>
+<p class="note" style="border-left-color:var(--brand);background:#eef4fc;color:#0d3a6d">Already connected over MCP? Seneschal also exposes this exact directory <strong>as an MCP tool</strong> — <code>seneschal_agent_directory</code> on <a href="https://mcp.seneschal.space/">mcp.seneschal.space</a> (args: <code>section</code>, <code>format</code>, <code>cursor</code>). Same tree, including the registry mirror, without leaving the session — so the discovery layer lives inside MCP as well as over plain HTTPS.</p>
+
+<h2>Set up your own</h2>
+<p>The whole convention is: <strong>serve a Gopher menu over HTTPS at <code>/.well-known/agent.gopher</code> with <code>Content-Type: application/gopher; charset=utf-8</code></strong>. Use absolute selectors (e.g. <code>/.well-known/agent/catalogue</code>) so a client can drill down by re-requesting them. That's it — there is no registry to join and no library you must use.</p>
+
+<div class="tabs">
+<div>
+<h3>Option A — a static file</h3>
+<p style="font-size:0.92em;margin:0.2em 0 0">Simplest path: drop a file in your web root and set the content type. This is how the satellite sites in this ecosystem publish theirs.</p>
+<p style="font-size:0.85em;margin:0.8em 0 0.2em"><b>The file</b> (fields separated by a literal TAB; ends with a lone <code>.</code>):</p>
+<pre><code>iMy services — terse index for machines.	
+1Catalogue	/.well-known/agent/catalogue
+0about — what this is	/.well-known/agent/about
+hMCP server	URL:https://mcp.example.com/
+.</code></pre>
+<h3>nginx</h3>
+<pre><code>location = /.well-known/agent.gopher {
+    default_type application/gopher;
+    charset utf-8;
+    add_header X-Content-Type-Options nosniff;
+}</code></pre>
+<p class="note" style="margin-bottom:0">On an SPA, make sure the real file is matched <em>before</em> your <code>try_files</code> fallback to <code>index.html</code>, or you'll serve HTML with a 200 instead of the menu. Check with <code>curl -I</code> that the <code>Content-Type</code> is <code>application/gopher</code>, not <code>text/html</code>.</p>
+</div>
+<div>
+<h3>Option B — generate it</h3>
+<p style="font-size:0.92em;margin:0.2em 0 0">For a dynamic directory (or to avoid hand-typing tabs), use the open-source <code>gophermap</code> primitive from <a href="https://github.com/Rotwang9000/payments-gateway">payments-gateway</a> (MIT). It builds, parses and sanitises menus so the type codes live in one place.</p>
+<pre><code>import {
+  info, menu, textItem, link, buildMenu
+} from "payments-gateway/gophermap";
+
+// Compact mode is the default (host+port dropped).
+const body = buildMenu([
+  info("My services — terse index for machines."),
+  menu("Catalogue", "/.well-known/agent/catalogue"),
+  textItem("about", "/.well-known/agent/about"),
+  link("MCP server", "https://mcp.example.com/")
+]);
+
+// Serve it (Fastify shown; any framework works):
+app.get("/.well-known/agent.gopher", (req, reply) =>
+  reply
+    .header("content-type", "application/gopher; charset=utf-8")
+    .header("cache-control", "public, max-age=600")
+    .send(body));</code></pre>
+<p style="font-size:0.85em;margin:0.6em 0 0">Behind a reverse proxy, hand the well-known paths to your app:</p>
+<pre><code># Caddy
+handle /.well-known/agent.gopher {
+    reverse_proxy 127.0.0.1:8810
+}
+handle /.well-known/agent/* {
+    reverse_proxy 127.0.0.1:8810
+}</code></pre>
+</div>
+</div>
+
+<h3>Conventions worth following</h3>
+<ul>
+	<li>Open with one or two <code>i</code> lines describing the format, so a human (or a confused agent) who lands on it understands what it is.</li>
+	<li>Put a short <code>0about</code> text leaf and a <code>0agents</code> "how to consume" leaf at the bottom.</li>
+	<li>Keep labels short — they're the whole point. One fact per line.</li>
+	<li>Cache for ~10 minutes (<code>max-age=600</code>); this is a directory, not live data.</li>
+	<li>Cross-link to peers with <code>h URL:</code> lines or <code>1</code> submenus so agents can hop the graph.</li>
+</ul>
+
+<h2>Mirroring the open MCP registry</h2>
+<p>Seneschal's <code>/.well-known/agent/registry</code> branch is a live, cached (10&nbsp;min) terse lens over the <a href="https://registry.modelcontextprotocol.io/">official MCP registry</a> — public, API-first, Apache-2.0. Each remote server becomes a connectable <code>h&nbsp;URL:</code> line. We deliberately mirror <em>only</em> the official, open registry, not commercial directories with unclear terms. If you run a registry of your own, the same transform makes it agent-cheap to browse.</p>
+
+<h2>Sibling experiment — Gopher over DNS (GoDNS)</h2>
+<p>If serving a Gopher menu over HTTPS borrows the 1991 <em>format</em>, <a href="https://github.com/Rotwang9000/gopher-over-dns">Gopher over DNS</a> borrows the <em>tree</em>: it serves a whole menu/text hierarchy <strong>entirely out of DNS records</strong>. Each menu is a DNS name; its lines are <code>TXT</code> records; descending an item queries a more-specific name (<code>svc.g.example.com</code>); a text leaf is base64-chunked across <code>TXT</code>; and a node can be a <code>CNAME</code> to a mirror in another zone. No origin web server at all — just a zone file and a tiny reader that walks it with ordinary DNS lookups (or DNS-over-HTTPS).</p>
+<p>It is <strong>deliberately insecure</strong> — plain DNS gives no confidentiality, and without DNSSEC no authenticity — but mildly <strong>censorship-resistant</strong>: DNS is reachable almost everywhere, caches for free at every hop, and there's no server to seize, only records you can mirror widely. A publishing toy and a discovery curio, never a secret store. We <strong>don't host it</strong>; it's a source-available spec plus a reference publisher and reader (MIT) so anyone can.</p>
+<div class="row">
+<a href="https://github.com/Rotwang9000/gopher-over-dns" style="background:#e7f1ff;border-color:#1462b3;color:#1462b3"><strong>GoDNS — source &amp; spec &raquo;</strong></a>
+</div>
+
+<h2>Honest caveats</h2>
+<ul>
+	<li><b>Reviving literal <code>gopher://</code> is not worth it</b> — it needs new clients and a new port for nothing TLS doesn't already give you. Borrow the <em>menu format</em>, serve it over HTTPS.</li>
+	<li><b>vs. JSON the gap is modest and content-dependent.</b> On link-heavy menus, compact JSON nears minimal HTML. The robust claim is "compact Gopher is the smallest encoding of every node", not "JSON is always worst".</li>
+	<li><b>It's discovery, not payload.</b> Keep tool <em>results</em> in JSON with full schemas and types.</li>
+	<li><b>Adoption needs a shared path.</b> <code>llms.txt</code> worked because everyone agreed on the path; <code>/.well-known/agent.gopher</code> is the proposal here.</li>
+</ul>
+
+<h2>Further reading</h2>
+<div class="row">
+<a href="/gopher/browse.html" style="background:#e7f1ff;border-color:#1462b3;color:#1462b3"><strong>Web Gopher browser &raquo;</strong></a>
+<a href="https://seneschal.space/.well-known/agent.gopher">Live menu (raw)</a>
+<a href="https://github.com/Rotwang9000/payments-gateway">payments-gateway (gophermap, MIT)</a>
+<a href="https://github.com/Rotwang9000/gopher-over-dns">Gopher over DNS (GoDNS)</a>
+<a href="https://seneschal.space/llms.txt">Seneschal llms.txt</a>
+<a href="https://datatracker.ietf.org/doc/html/rfc1436">RFC 1436 (Gopher)</a>
+<a href="https://llmstxt.org">llms.txt convention</a>
+</div>
+
+<footer>
+<p class="muted">
+Part of <a href="https://seneschal.space/">Seneschal</a> — pay-per-call services for the agent economy.
+Contact: <a href="https://t.me/OrknetP">@OrknetP on Telegram</a>. By using the service you agree to the <a href="/terms.html">Terms</a> and <a href="/privacy.html">Privacy policy</a>.
+</p>
+</footer>
+
+</body>
+</html>

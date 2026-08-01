@@ -9,9 +9,12 @@
 // surfaces a 400. Output shapes are stable and deliberately flat:
 // agents that hit these in a `for` loop don't want nested objects.
 
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { FLASHLOAN_PROVIDERS } from './flashloan-providers.js';
+import { readCounterMevSnapshot, lookupAddressRisk } from './counter-mev.js';
+import { qBaseFee } from './queries-fees.js';
+import { builderDisplayName } from './queries.js';
 
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/u;
 const ONE_HOUR_MS = 60 * 60 * 1000;
@@ -322,6 +325,48 @@ function weiStringToEth(raw) {
 }
 
 /**
+ * Q: what block value (proposer payment, ETH) clears a slot right now?
+ * Network-wide percentile across ALL winning slots in the window —
+ * the "is it even worth bundling?" number, independent of which
+ * builder won. Complements /v1/q/builder-bid (per-builder). Flat
+ * shape: the headline `value_eth` is the requested percentile.
+ */
+export async function qBlockValue({ window, pct }, { shadowPath, nowMs = Date.now() } = {}) {
+	const win = requireWindow(window);
+	const p = requirePercentile(pct);
+	const windowMs = SUPPORTED_WINDOWS[win];
+	const cutoff = nowMs - windowMs;
+	if (!existsSync(shadowPath)) {
+		return { as_of_ms: nowMs, window: win, total_slots: 0, samples: 0, pct: p, value_eth: 0, median_eth: 0, max_eth: 0, note: 'shadow-blocks.jsonl not present' };
+	}
+	const bids = [];
+	const stream = createReadStream(shadowPath, { encoding: 'utf8' });
+	const rl = createInterface({ input: stream, crlfDelay: Infinity });
+	for await (const line of rl) {
+		if (!line) continue;
+		let d;
+		try { d = JSON.parse(line); } catch { continue; }
+		if (typeof d.ts_ms !== 'number' || d.ts_ms < cutoff) continue;
+		bids.push(weiStringToEth(d.actual_total_wei));
+	}
+	if (bids.length === 0) {
+		return { as_of_ms: nowMs, window: win, total_slots: 0, samples: 0, pct: p, value_eth: 0, median_eth: 0, max_eth: 0 };
+	}
+	bids.sort((a, b) => a - b);
+	const at = (q) => bids[Math.min(bids.length - 1, Math.floor((q / 100) * bids.length))];
+	return {
+		as_of_ms: nowMs,
+		window: win,
+		total_slots: bids.length,
+		samples: bids.length,
+		pct: p,
+		value_eth: Number(at(p).toFixed(9)),
+		median_eth: Number(at(50).toFixed(9)),
+		max_eth: Number(bids[bids.length - 1].toFixed(9))
+	};
+}
+
+/**
  * Q7: Cheapest flash-loan provider for an asset on a chain.
  * Sources from the static FLASHLOAN_PROVIDERS catalogue.
  */
@@ -386,6 +431,132 @@ export function qDataFreshness(db, { source }, { paths, nowMs = Date.now() } = {
 	}
 }
 
+/**
+ * Single-fact: is `addr` a known approval-drainer (malicious spender) or
+ * honeypot/bait token? Wallet-safety check sourced from the counter-MEV
+ * scanner snapshot; the risk scoring is the same tested path the premium
+ * feed uses (`lookupAddressRisk`), so the penny fact and the paid detail
+ * can never disagree. A missing snapshot degrades to a flat
+ * `present:false, flagged:false` rather than throwing — an agent in a
+ * tight loop needs an answer shape, not a 500.
+ */
+export function qAddressRisk(params = {}, { counterMevPath, nowMs = Date.now(), _read = readCounterMevSnapshot } = {}) {
+	const addr = requireAddress(params.addr ?? params.address);
+	const { present, snapshot, source_freshness_s } = _read(counterMevPath, { nowMs });
+	const verdict = lookupAddressRisk(present ? snapshot : {}, addr);
+	return {
+		as_of_ms: nowMs,
+		addr,
+		present,
+		flagged: verdict.flagged,
+		as: verdict.as,
+		risk_score: verdict.risk_score,
+		risk_band: verdict.risk_band,
+		top_flags: verdict.risk_factors.map((f) => f.flag),
+		generated_at_ms: verdict.generated_at_ms,
+		source_freshness_s,
+		detail_endpoint: '/v1/premium/counter-mev'
+	};
+}
+
+// ── proposer payment (live tail) ─────────────────────────────────
+
+// How much of the shadow file tail to read for the live fact. The
+// recorder writes ~280-byte lines every 12s slot, so 256 KiB covers
+// roughly three hours — comfortably more than the 1h aggregate window,
+// without streaming the whole multi-GB-bound file for a $0.001 call.
+export const PROPOSER_TAIL_BYTES = 256 * 1024;
+const PROPOSER_AGG_WINDOW_MS = ONE_HOUR_MS;
+
+/**
+ * Read the last `tailBytes` of a file and return its complete lines.
+ * The first line of the chunk is dropped unless the chunk starts at
+ * byte 0 (it is almost certainly a partial line).
+ */
+export function readFileTailLines(path, tailBytes = PROPOSER_TAIL_BYTES) {
+	const size = statSync(path).size;
+	const start = Math.max(0, size - tailBytes);
+	const fd = openSync(path, 'r');
+	try {
+		const buf = Buffer.alloc(size - start);
+		readSync(fd, buf, 0, buf.length, start);
+		const lines = buf.toString('utf8').split('\n');
+		if (start > 0) lines.shift();
+		return lines.filter((l) => l.trim() !== '');
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/**
+ * Single-fact: what did the proposer of the latest recorded block
+ * actually get paid (priority fees + direct coinbase transfers), and
+ * what has that number looked like over the last hour? The "value that
+ * actually reaches the validator" — requested on the data-requests
+ * board as the modelling target that block value proxies badly.
+ *
+ * Reads only the tail of shadow-blocks.jsonl (not the whole file) so
+ * it stays a sub-50ms penny fact. History export: the builder-bids
+ * export carries the same actual_* columns per block.
+ */
+export function qProposerPayment(params = {}, { shadowPath, nowMs = Date.now(), tailBytes = PROPOSER_TAIL_BYTES } = {}) {
+	const empty = {
+		as_of_ms: nowMs,
+		block: null,
+		ts_ms: null,
+		proposer_payment_eth: null,
+		proposer_payment_wei: null,
+		builder: null,
+		tx_count: null,
+		hour: { samples: 0, mean_eth: 0, median_eth: 0, p90_eth: 0, max_eth: 0 },
+		source_freshness_s: null,
+		history_endpoint: '/v1/premium/builder-bids.csv'
+	};
+	if (!shadowPath || !existsSync(shadowPath)) {
+		return { ...empty, note: 'shadow-blocks.jsonl not present' };
+	}
+
+	// De-dup by block (recorder restarts can rewrite a block); the last
+	// occurrence wins — actual_* fields are identical across duplicates.
+	const byBlock = new Map();
+	for (const line of readFileTailLines(shadowPath, tailBytes)) {
+		let d;
+		try { d = JSON.parse(line); } catch { continue; }
+		if (typeof d.block !== 'number' || typeof d.ts_ms !== 'number') continue;
+		byBlock.set(d.block, d);
+	}
+	if (byBlock.size === 0) return { ...empty, note: 'no parseable rows in tail' };
+
+	const rows = [...byBlock.values()].sort((a, b) => a.block - b.block);
+	const latest = rows[rows.length - 1];
+	const cutoff = nowMs - PROPOSER_AGG_WINDOW_MS;
+	const hourEth = rows
+		.filter((r) => r.ts_ms >= cutoff)
+		.map((r) => weiStringToEth(r.actual_total_wei))
+		.sort((a, b) => a - b);
+	const at = (q) => (hourEth.length > 0 ? hourEth[Math.min(hourEth.length - 1, Math.floor((q / 100) * hourEth.length))] : 0);
+	const mean = hourEth.length > 0 ? hourEth.reduce((s, v) => s + v, 0) / hourEth.length : 0;
+
+	return {
+		as_of_ms: nowMs,
+		block: latest.block,
+		ts_ms: latest.ts_ms,
+		proposer_payment_eth: Number(weiStringToEth(latest.actual_total_wei).toFixed(9)),
+		proposer_payment_wei: latest.actual_total_wei ?? null,
+		builder: builderDisplayName(latest.extra_data ?? latest.miner ?? 'unknown'),
+		tx_count: latest.tx_count ?? null,
+		hour: {
+			samples: hourEth.length,
+			mean_eth: Number(mean.toFixed(9)),
+			median_eth: Number(at(50).toFixed(9)),
+			p90_eth: Number(at(90).toFixed(9)),
+			max_eth: hourEth.length > 0 ? Number(hourEth[hourEth.length - 1].toFixed(9)) : 0
+		},
+		source_freshness_s: Math.round((nowMs - latest.ts_ms) / 1000),
+		history_endpoint: '/v1/premium/builder-bids.csv'
+	};
+}
+
 // ── question dispatcher (used by MCP tool + tests) ───────────────
 export const QUESTION_REGISTRY = Object.freeze({
 	'liquidatable':        { fn: 'qLiquidatable',       inputs: ['addr', 'protocol?'] },
@@ -394,11 +565,15 @@ export const QUESTION_REGISTRY = Object.freeze({
 	'top-builder':         { fn: 'qBuilderFacts',       inputs: ['window?'], projection: 'top-builder' },
 	'builder-share':       { fn: 'qBuilderFacts',       inputs: ['builder', 'window?'], projection: 'share' },
 	'builder-bid':         { fn: 'qBuilderFacts',       inputs: ['builder', 'pct?', 'window?'], projection: 'bid' },
+	'block-value':         { fn: 'qBlockValue',         inputs: ['pct?', 'window?'] },
 	'cheapest-flashloan':  { fn: 'qCheapestFlashloan',  inputs: ['asset', 'chain?'] },
-	'data-freshness':      { fn: 'qDataFreshness',      inputs: ['source'] }
+	'data-freshness':      { fn: 'qDataFreshness',      inputs: ['source'] },
+	'address-risk':        { fn: 'qAddressRisk',        inputs: ['addr'] },
+	'base-fee':            { fn: 'qBaseFee',            inputs: [] },
+	'proposer-payment':    { fn: 'qProposerPayment',    inputs: [] }
 });
 
-export async function dispatchQuestion({ name, params = {}, db, shadowPath, nowMs = Date.now() }) {
+export async function dispatchQuestion({ name, params = {}, db, shadowPath, counterMevPath, ethRpcUrl, nowMs = Date.now() }) {
 	if (!Object.prototype.hasOwnProperty.call(QUESTION_REGISTRY, name)) {
 		throw new TypeError(`question: '${name}' is not registered. Available: ${Object.keys(QUESTION_REGISTRY).join(', ')}`);
 	}
@@ -408,8 +583,12 @@ export async function dispatchQuestion({ name, params = {}, db, shadowPath, nowM
 		case 'qAtRiskCount':        return qAtRiskCount(db, params);
 		case 'qRecentLiquidations': return qRecentLiquidations(db, params, { nowMs });
 		case 'qBuilderFacts':       return qBuilderFacts({ ...params, projection: entry.projection }, { shadowPath, nowMs });
+		case 'qBlockValue':         return qBlockValue(params, { shadowPath, nowMs });
 		case 'qCheapestFlashloan':  return qCheapestFlashloan(params);
 		case 'qDataFreshness':      return qDataFreshness(db, params, { paths: { shadowPath }, nowMs });
+		case 'qAddressRisk':        return qAddressRisk(params, { counterMevPath, nowMs });
+		case 'qBaseFee':            return qBaseFee(params, { rpcUrl: ethRpcUrl, nowMs });
+		case 'qProposerPayment':    return qProposerPayment(params, { shadowPath, nowMs });
 		default: throw new Error(`dispatch: unknown impl '${entry.fn}'`);
 	}
 }

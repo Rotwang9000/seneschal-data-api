@@ -33,12 +33,31 @@ import {
 } from './queries.js';
 import { filterProviders, FLASHLOAN_PROVIDERS } from './flashloan-providers.js';
 import { getPremiumOpportunities, getPremiumBuilderStats } from './queries-premium.js';
+import {
+	summariseCounterMevSnapshot,
+	detailCounterMevSnapshot,
+	lookupAddressRisk,
+	readCounterMevSnapshot
+} from './counter-mev.js';
+import {
+	summarisePuzzleSnapshot,
+	detailPuzzleSnapshot,
+	lookupPuzzleAddress,
+	readPuzzleRiskSnapshot
+} from './puzzle-risk.js';
+import {
+	inspectRawTx,
+	buildPrivateSubmissions,
+	describeRelay,
+	DEFAULT_PRIVATE_BUILDERS
+} from './private-relay.js';
 import { buildX402Config, describePaywall } from './x402.js';
 import { dispatchQuestion, QUESTION_REGISTRY } from './queries-q.js';
 // The Private Watch tool family (seneschal_private_watch_*) comes from the
 // embedded `payments-gateway` package; the privacy-chain question registry
 // feeds the combined `seneschal_q` dispatcher below.
 import registerGatewayMcpTools from 'payments-gateway/mcp-tools';
+import { createX402Payer } from './x402-payer.js';
 import {
 	dispatchChainQuestion,
 	createChainCache,
@@ -48,8 +67,23 @@ import {
 	SENESCHAL_SERVICE_NAME,
 	SENESCHAL_SIGNATURE_HEADER,
 	SENESCHAL_MEMO_PREFIX,
-	SENESCHAL_DERIVE_DOCS_URL
+	SENESCHAL_DERIVE_DOCS_URL,
+	buildSeneschalNoticeBoards
 } from './private-watch.js';
+import { createGopherDirectory, AGENT_ROOT_SELECTOR, AGENT_BASE } from './gopher-directory.js';
+
+// Friendly section name → canonical Gopher selector. Keeps the MCP tool's
+// `section` enum and the directory's drill-down selectors in one place.
+const AGENT_SECTIONS = Object.freeze({
+	root: AGENT_ROOT_SELECTOR,
+	seneschal: `${AGENT_BASE}/seneschal`,
+	flashbank: `${AGENT_BASE}/flashbank`,
+	winbit32: `${AGENT_BASE}/winbit32`,
+	secresea: `${AGENT_BASE}/secresea`,
+	registry: `${AGENT_BASE}/registry`,
+	about: `${AGENT_BASE}/about`,
+	agents: `${AGENT_BASE}/agents`
+});
 
 // ── Zod schemas ───────────────────────────────────────────────────────
 
@@ -82,6 +116,8 @@ export function buildMcpServer(options = {}) {
 	const sparkPath = options.sparkPath ?? config.sparkBorrowersPath;
 	const ttlMs = options.leaderboardTtlMs ?? config.leaderboardCacheTtlMs;
 	const apiVersion = options.apiVersion ?? config.apiVersion;
+	const counterMevPath = options.counterMevSnapshotPath ?? config.counterMevSnapshotPath;
+	const puzzleRiskPath = options.puzzleRiskSnapshotPath ?? config.puzzleRiskSnapshotPath;
 	const x402Cfg = options.x402Cfg ?? buildX402Config();
 	const paywallSummary = describePaywall(x402Cfg);
 
@@ -102,6 +138,14 @@ export function buildMcpServer(options = {}) {
 		fetchImpl: options.fetchImpl ?? globalThis.fetch,
 		timeoutMs: options.chainRpcTimeoutMs ?? config.chainRpcTimeoutMs
 	};
+
+	// Gopher-over-HTTPS agent directory — the same drill-down ecosystem index
+	// served at https://seneschal.space/.well-known/agent.gopher (incl. the live
+	// MCP-registry mirror), made callable from inside an MCP session. Injectable
+	// for hermetic tests (no network) via options.gopherDirectory.
+	const gopherDirectory = options.gopherDirectory ?? createGopherDirectory({
+		fetchImpl: options.fetchImpl ?? globalThis.fetch
+	});
 
 	const server = new McpServer({
 		name: 'seneschal-data',
@@ -282,6 +326,102 @@ export function buildMcpServer(options = {}) {
 		}));
 	});
 
+	// Counter-MEV / approval-risk intelligence. Three modes in one tool:
+	// `summary` (free-tier aggregates + teaser), `detail` (the full,
+	// risk-scored feed of malicious approval-harvesting spenders, honeypot
+	// tokens and dangling approvals — paid at the REST surface, served
+	// directly here as MCP has no payment leg yet), and an address
+	// `lookup` ("is 0x… a known drainer/honeypot?"). Reads the snapshot the
+	// bot's mainnet scanner writes; a missing snapshot returns an empty feed.
+	server.registerTool('seneschal_counter_mev', {
+		title: 'Counter-MEV / approval-risk intelligence',
+		description: 'Defensive intel for MEV searchers and bot operators. Flags (1) malicious spender contracts harvesting ERC-20 approvals to transferFrom-drain them — the JaredFromSubway $7.5M pattern — (2) honeypot/bait tokens (fake fWETH/fUSDC lookalikes, Salmonella-style fee-on-transfer and sell-revert traps) and (3) live dangling approvals at risk, each risk-scored with auditable flag factors. view="summary" returns counts + score distribution + a teaser; view="detail" returns the full uncapped feed (paid via x402 at GET /v1/premium/counter-mev; served here for agents); pass `address` to check one address. Verify on-chain before acting.',
+		inputSchema: {
+			view: z.enum(['summary', 'detail']).optional().describe('summary (default) = aggregates + teaser; detail = full risk-scored feed.'),
+			address: Address.optional().describe('If set, return a single-address risk lookup instead of the feed.'),
+			category: z.enum(['all', 'spenders', 'tokens', 'approvals', 'bleeding_bots']).optional().describe('detail view: restrict to one category. Default all.'),
+			min_score: NumericString.optional().describe('detail view: drop entries below this risk score (0..100). Default 0.'),
+			limit: Limit.optional().describe('detail view: per-category row cap (1..500). Default 200.')
+		}
+	}, async ({ view, address, category, min_score, limit }) => {
+		const { present, snapshot, source_freshness_s, reason } = readCounterMevSnapshot(counterMevPath);
+		if (!present) {
+			return asContent({ present: false, reason, totals: { malicious_spenders: 0, risky_tokens: 0, dangling_approvals: 0, bleeding_bots: 0 } });
+		}
+		try {
+			if (address) {
+				return asContent({ ...lookupAddressRisk(snapshot, address), source_freshness_s });
+			}
+			if (view === 'detail') {
+				return asContent({ ...detailCounterMevSnapshot(snapshot, { category, min_score, limit }), source_freshness_s });
+			}
+			return asContent({ ...summariseCounterMevSnapshot(snapshot), source_freshness_s });
+		} catch (err) {
+			return asContent({ error: { code: 'counter_mev', message: err?.message ?? String(err) } });
+		}
+	});
+
+	// Puzzle / bounty contract risk. Tells a would-be solver, before they
+	// spend a wei: is this funded? can it pay the solver at all (or are the
+	// funds locked like TeikhosBounty)? and if it pays, will the public
+	// mempool front-run the winning tx? view summary/detail + address lookup.
+	server.registerTool('seneschal_puzzle_risk', {
+		title: 'Puzzle / bounty contract risk',
+		description: 'For puzzle/CTF/bounty contracts: classifies each as locked_no_payout (funded but a correct solution pays nothing — the funds can never leave, e.g. TeikhosBounty), frontrun_bait (pays msg.sender/tx.origin on a calldata condition → broadcasting the solution publicly will be front-run; submit privately), owner_only_payout, claimable, indeterminate or unfunded — from a verified-source payout-path analysis + a bytecode value-exit scan. view="summary" returns per-class counts + ETH-at-stake rollups + a teaser; view="detail" returns the full annotated watchlist (paid via x402 at GET /v1/premium/puzzle-risk; served here for agents); pass `address` for a single-contract verdict. Heuristic — verify on-chain before acting.',
+		inputSchema: {
+			view: z.enum(['summary', 'detail']).optional().describe('summary (default) = counts + rollups + teaser; detail = full annotated watchlist.'),
+			address: Address.optional().describe('If set, return a single-contract verdict instead of the feed.'),
+			classification: z.enum(['all', 'locked_no_payout', 'frontrun_bait', 'owner_only_payout', 'claimable', 'indeterminate', 'unfunded']).optional().describe('detail view: restrict to one class. Default all.'),
+			funded_only: z.boolean().optional().describe('detail view: drop unfunded entries.'),
+			limit: Limit.optional().describe('detail view: row cap (1..500). Default 1000-capped.')
+		}
+	}, async ({ view, address, classification, funded_only, limit }) => {
+		const { present, snapshot, source_freshness_s, reason } = readPuzzleRiskSnapshot(puzzleRiskPath);
+		if (!present) {
+			return asContent({ present: false, reason, totals: { watched: 0, funded: 0 } });
+		}
+		try {
+			if (address) {
+				return asContent({ ...lookupPuzzleAddress(snapshot, address), source_freshness_s });
+			}
+			if (view === 'detail') {
+				return asContent({ ...detailPuzzleSnapshot(snapshot, { classification, funded_only, limit }), source_freshness_s });
+			}
+			return asContent({ ...summarisePuzzleSnapshot(snapshot), source_freshness_s });
+		} catch (err) {
+			return asContent({ error: { code: 'puzzle_risk', message: err?.message ?? String(err) } });
+		}
+	});
+
+	// Private transaction relay ("Shovel B"). The two FREE, safe views —
+	// info (what it does, builders, price) and inspect (decode + validate a
+	// signed raw tx and preview which private builders it would go to, no
+	// relay) — live here so an agent can prepare a submission. The actual
+	// paid relay stays x402-gated at POST /v1/premium/private-relay (we don't
+	// give the paid action away over the free MCP transport).
+	server.registerTool('seneschal_private_relay', {
+		title: 'Private transaction relay',
+		description: 'Front-run protection for any sensitive tx (a puzzle/CTF/bounty claim, a large approval revoke, a first-touch interaction, an NFT mint): submit a LOCALLY-signed raw transaction and we forward it only to private block builders (Flashbots, Titan) + our own rbuilder — NEVER the public mempool. You keep custody (only signed bytes leave your machine; any change breaks the signature). view="info" returns the builder set + price + caveats; view="inspect" with raw_tx decodes/validates the signed tx and previews its target builders WITHOUT relaying (free, so you can confirm before paying). The paid relay itself is POST /v1/premium/private-relay via x402.',
+		inputSchema: {
+			view: z.enum(['info', 'inspect']).optional().describe('info (default) = builders/price/caveats; inspect = decode + preview a signed tx (needs raw_tx).'),
+			raw_tx: z.string().regex(/^0x[0-9a-fA-F]+$/u, 'must be a 0x-prefixed hex signed tx').optional().describe('inspect view: your locally-signed raw transaction.')
+		}
+	}, async ({ view, raw_tx }) => {
+		try {
+			if (view === 'inspect') {
+				if (!raw_tx) return asContent({ error: { code: 'invalid_request', message: 'inspect view requires raw_tx' } });
+				const info = await inspectRawTx(raw_tx);
+				const would_submit_to = info.ok
+					? buildPrivateSubmissions({ rawTx: raw_tx, builders: DEFAULT_PRIVATE_BUILDERS }).map((s) => ({ key: s.key, name: s.name, method: s.method, ours: s.ours }))
+					: [];
+				return asContent({ ...info, public_mempool: false, would_submit_to, premium_endpoint: '/v1/premium/private-relay' });
+			}
+			return asContent(describeRelay({ builders: DEFAULT_PRIVATE_BUILDERS, price: config.x402PrivateRelayPrice }));
+		} catch (err) {
+			return asContent({ error: { code: 'private_relay', message: err?.message ?? String(err) } });
+		}
+	});
+
 	// Penny Oracle dispatcher — exposes the entire /v1/q/* family as
 	// a single MCP tool. The HTTP surface is paywalled per-call at
 	// $0.001 via x402; this MCP tool returns the data directly to
@@ -320,7 +460,9 @@ export function buildMcpServer(options = {}) {
 				name: question,
 				params: params ?? {},
 				db,
-				shadowPath
+				shadowPath,
+				counterMevPath,
+				ethRpcUrl: config.ethRpcUrl
 			});
 			return asContent(result);
 		} catch (err) {
@@ -341,6 +483,12 @@ export function buildMcpServer(options = {}) {
 	// prefix, service name, X-Seneschal-Signature hint, offline-derive
 	// docs link) rides in via the injected config/options, so tool
 	// names and response wording match the pre-split implementations.
+	const x402Payer = options.x402Payer ?? createX402Payer({
+		privateKey: config.l2PrivateKey,
+		network: config.relayNetwork,
+		usdcAsset: config.relayUsdcAsset
+	});
+
 	registerGatewayMcpTools(server, {
 		config: {
 			...config,
@@ -350,13 +498,20 @@ export function buildMcpServer(options = {}) {
 		},
 		x402Cfg,
 		toolPrefix: 'seneschal',
+		// Payer relay: spend the prepaid balance at any x402 endpoint over MCP.
+		x402Payer,
 		deriveDocsUrl: SENESCHAL_DERIVE_DOCS_URL,
 		watchDb: options.watchDb,
 		watchDbPath: options.watchDbPath,
 		watchMasterKey: options.watchMasterKey,
 		nfptClient: options.nfptClient,
 		disablePrivateWatch: options.disablePrivateWatch,
-		fetchImpl: options.fetchImpl
+		fetchImpl: options.fetchImpl,
+		// Notice-board tools (seneschal_board_*): the same five boards as
+		// REST; board_read/list open this DB read-only on demand.
+		boards: buildSeneschalNoticeBoards(),
+		boardDb: options.boardDb,
+		boardDbPath: options.boardDbPath ?? config.noticeBoardDbPath
 	});
 
 	server.registerTool('seneschal_flashloan_providers', {
@@ -378,6 +533,59 @@ export function buildMcpServer(options = {}) {
 			total: filtered.length,
 			catalogue_size: FLASHLOAN_PROVIDERS.length,
 			note: 'Static catalogue. Caller must verify live liquidity per provider before relying on a specific amount.'
+		});
+	});
+
+	// Agent discovery directory (Gopher-over-HTTPS), exposed over MCP so an
+	// agent can discover this ecosystem — and other MCP servers, via the live
+	// official-registry mirror — without leaving the session. Returns the same
+	// content as https://seneschal.space/.well-known/agent.gopher. Token-cheap
+	// by design: fetch the root, then drill into one section at a time. Free.
+	server.registerTool('seneschal_agent_directory', {
+		title: 'Agent directory (Gopher-over-HTTPS)',
+		description: 'Terse, drill-down discovery index of this ecosystem (Seneschal, FlashBank, winbit32, secresea, ZecBus) plus a LIVE mirror of the official MCP registry (registry.modelcontextprotocol.io) — the same directory served over HTTPS at https://seneschal.space/.well-known/agent.gopher, callable here so you never leave the MCP session. Start with section="root" to see the top-level menu, then call again with section="seneschal"/"flashbank"/"winbit32"/"secresea"/"zecbus" to drill into a project. Each project exposes About / Agents / Actions — drill them with section="<site>/about", "<site>/agents" or "<site>/actions" (e.g. "winbit32/actions"). Seneschal additionally drills into its own services with section="seneschal/<service>" where <service> is one of private-watch, checkout, oracle, shovels, builder, data, paymaster, board, ironwood, mcp — every website + MCP capability, grouped and priced. section="registry" browses connectable third-party MCP servers (use `cursor` to page); section="about"/"agents" is the directory\u2019s own prose. format="gopher" (default) is the compact RFC-1436 menu; format="json" returns a structured {title, items[]}. A discovery layer, not a replacement for MCP — use it to FIND tools, then connect. Free, no payment.',
+		inputSchema: {
+			section: z.string()
+				.optional()
+				.describe('Which directory node to fetch. Default "root". Top level: root, seneschal, flashbank, winbit32, secresea, zecbus, registry, about, agents. Drill a project with "<site>/about", "<site>/agents" or "<site>/actions" (e.g. "winbit32/actions"). Seneschal also exposes per-service sections: "seneschal/private-watch", "seneschal/checkout", "seneschal/oracle", "seneschal/shovels", "seneschal/builder", "seneschal/data", "seneschal/paymaster", "seneschal/board", "seneschal/ironwood", "seneschal/mcp".'),
+			format: z.enum(['gopher', 'json'])
+				.optional()
+				.describe('"gopher" (default) = compact menu text; "json" = structured {title, items[]}.'),
+			cursor: z.string()
+				.optional()
+				.describe('Pagination cursor for the "registry" section, taken from a previous "More servers" entry.')
+		}
+	}, async ({ section, format, cursor }) => {
+		const sectionKey = section ?? 'root';
+		const fmt = format === 'json' ? 'json' : 'gopher';
+		// Friendly top-level keys map to canonical selectors; anything else is
+		// treated as a drill path under the agent base ("winbit32/actions") or a
+		// raw selector. resolve() 404s cleanly on a bad path.
+		const selector = AGENT_SECTIONS[sectionKey]
+			?? (sectionKey.startsWith('/') ? sectionKey : `${AGENT_BASE}/${sectionKey}`);
+		const res = await gopherDirectory.resolve(selector, { format: fmt, cursor: cursor ?? '' });
+		// For JSON, hand back a parsed object (asContent re-stringifies once);
+		// for gopher, the raw menu text is the payload.
+		let directory = res.body;
+		if (fmt === 'json') {
+			try {
+				directory = JSON.parse(res.body);
+			} catch {
+				directory = res.body;
+			}
+		}
+		const httpUrl = selector === AGENT_ROOT_SELECTOR
+			? 'https://seneschal.space/.well-known/agent.gopher'
+			: `https://seneschal.space${selector}`;
+		return asContent({
+			section: sectionKey,
+			selector,
+			format: fmt,
+			status: res.status,
+			available_sections: Object.keys(AGENT_SECTIONS),
+			http_url: httpUrl,
+			guide: 'https://seneschal.space/gopher',
+			directory
 		});
 	});
 
@@ -415,14 +623,21 @@ export function getStaticServerCard() {
 			{ name: 'seneschal_builder_leaderboard', description: 'Ground-truth Ethereum builder market share.' },
 			{ name: 'seneschal_stats_overview', description: 'Aggregate snapshot powering the public stats dashboard.' },
 			{ name: 'seneschal_flashloan_providers', description: 'Curated catalogue of mainnet flash-loan providers including FlashBank.' },
+			{ name: 'seneschal_agent_directory', description: 'Gopher-over-HTTPS ecosystem discovery index + live mirror of the official MCP registry. Drill-down by section; gopher or json. Free.' },
 			{ name: 'seneschal_paywall_info', description: 'Free metadata describing the x402 paywall (network, recipient, per-call price) for premium endpoints.' },
 			{ name: 'seneschal_premium_opportunities', description: 'Top at-risk borrowers ranked by expected value, annotated with realised market intel. Paid via x402 at the REST surface.' },
 			{ name: 'seneschal_premium_builder_stats', description: 'Per-builder bid distribution and hourly slot histogram for searcher bundle pricing. Paid via x402 at the REST surface.' },
-			{ name: 'seneschal_q', description: 'Penny Oracle dispatcher — atomic single-fact endpoints across DeFi (liquidatable, at-risk-count, top-builder, builder-share, builder-bid, recent-liquidations, cheapest-flashloan, data-freshness) and privacy chains (xmr/height, xmr/mempool, xmr/fee, xmr/last-block, zec/height, zec/mempool, zec/last-block). All priced at $0.001/call at the REST surface.' },
+			{ name: 'seneschal_counter_mev', description: 'Counter-MEV / approval-risk intelligence: malicious approval-harvesting spenders, honeypot/bait tokens, dangling approvals — risk-scored. summary/detail/address-lookup. Detail paid via x402 at the REST surface.' },
+			{ name: 'seneschal_puzzle_risk', description: 'Puzzle / bounty contract risk: classifies puzzle/CTF/bounty contracts as locked_no_payout (funds can never leave — e.g. TeikhosBounty), frontrun_bait (pays the solver → submit privately), owner_only_payout, claimable, indeterminate or unfunded, from verified-source + bytecode analysis. summary/detail/address-lookup. Detail paid via x402 at the REST surface.' },
+			{ name: 'seneschal_private_relay', description: 'Private transaction relay: submit a locally-signed raw tx privately (Flashbots + Titan + our rbuilder, never the public mempool) so a sensitive tx — bounty/CTF claim, approval revoke, first-touch — can\'t be front-run. info + inspect (decode/preview) are free here; the paid relay is POST /v1/premium/private-relay via x402.' },
+			{ name: 'seneschal_q', description: 'Penny Oracle dispatcher — atomic single-fact endpoints across DeFi (liquidatable, at-risk-count, top-builder, builder-share, builder-bid, recent-liquidations, cheapest-flashloan, data-freshness) and privacy chains (xmr/height, xmr/mempool, xmr/fee, xmr/last-block, zec/height, zec/mempool, zec/last-block, zec/pools — value pools + Ironwood migration %). All priced at $0.001/call at the REST surface.' },
 			{ name: 'seneschal_private_watch_info', description: 'Free metadata for the view-key payment-watch service: pricing meter, supported chains, NFPT upstream health, security notes.' },
 			{ name: 'seneschal_private_watch_create', description: 'Subscribe an XMR/ZEC address (with view key) to webhook-delivered payment monitoring. Prepaid credit meter ($0.02/day + $0.005/call). $0.10 creation via x402 at the REST surface.' },
+			{ name: 'seneschal_private_watch_create_crypto', description: 'All-coin onboarding: POST /v1/private/watch-crypto creates AND funds a watch paying in XMR/ZEC — no USDC, no EVM wallet, no x402. Watch activates immediately on grace credit; quoted credit lands when the coin payment confirms.' },
 			{ name: 'seneschal_private_watch_topup', description: 'Returns the URL + body the agent should POST to (with an x402 payment) to top up an existing watch. Three tiers: $0.10, $1, $5.' },
 			{ name: 'seneschal_private_watch_topup_crypto', description: 'Returns the FREE endpoint to fund a watch by paying in Monero/Zcash: POST /v1/private/topup-crypto issues a quote (address + exact amount + memo + locked rate); poll status until settled. No x402 — you pay in coin.' },
+			{ name: 'seneschal_checkout_invoice_create', description: 'Non-custodial merchant checkout: create an exact-amount XMR/ZEC invoice paying YOUR OWN watched wallet. Returns pay page URL + wallet URI; invoice_paid webhook on confirmation. Flat ~$0.02 settlement fee off the watch meter — never a percentage.' },
+			{ name: 'seneschal_checkout_invoice_status', description: 'Public, free invoice status: pending -> confirming -> paid | underpaid | expired. The invoiceId is the capability — buyer agents can poll their own payment.' },
 			{ name: 'seneschal_private_watch_historical', description: 'Returns the URL + body for a one-off paid scan (POST /v1/private/historical at $0.50) returning spendable + spent notes for a view key. View key NEVER persists.' },
 			{ name: 'seneschal_private_watch_derive_viewkey', description: 'FREE, rate-limited Zcash UFVK derivation from a BIP-39 mnemonic via NFPT\'s orchard-scanner CLI. Loud security warning about phrase transit.' }
 		],

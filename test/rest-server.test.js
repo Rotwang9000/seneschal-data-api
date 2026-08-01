@@ -10,6 +10,9 @@ import { join } from 'node:path';
 import { openTestDb } from '../src/db.js';
 import { buildApp } from '../src/rest-server.js';
 import { _resetLeaderboardCacheForTest } from '../src/queries.js';
+import { createX402MetricsStore } from '../src/x402-metrics.js';
+import { openBoardDb } from 'payments-gateway/notice-board-store';
+import { AGENT_BASE, AGENT_ROOT_SELECTOR } from '../src/gopher-directory.js';
 
 const ADDR_A = '0x' + 'a'.repeat(40);
 const ADDR_B = '0x' + 'b'.repeat(40);
@@ -472,6 +475,23 @@ describe('paywall surface (x402 disabled)', () => {
 		const body = r.json();
 		expect(body.error.code).toBe('paywall_not_configured');
 	});
+
+	test('free samples stay available even with the paywall off', async () => {
+		// The sample routes are the try-before-you-buy funnel — they must
+		// not depend on x402 configuration at all.
+		const r = await call('GET', '/v1/premium/opportunities/sample');
+		expect(r.statusCode).toBe(200);
+		const body = r.json();
+		expect(body.sample).toBe(true);
+		expect(Array.isArray(body.opportunities)).toBe(true);
+		expect(body.full_feed.endpoint).toContain('/v1/premium/opportunities');
+
+		const rb = await call('GET', '/v1/premium/builder-stats/sample');
+		expect(rb.statusCode).toBe(200);
+		const bodyB = rb.json();
+		expect(bodyB.sample).toBe(true);
+		expect(Array.isArray(bodyB.top_builders)).toBe(true);
+	});
 });
 
 describe('paywall surface (x402 enabled, in-process)', () => {
@@ -558,6 +578,30 @@ describe('paywall surface (x402 enabled, in-process)', () => {
 		expect(body.service.products[0].name).toBe('Private Watch');
 		expect(body.service.products[0].start).toBe('POST /v1/private/watch');
 		expect(body.routes.length).toBe(1);
+	});
+
+	test('GET /.well-known/x402 carries the standard version+resources envelope', async () => {
+		// x402scan registerFromOrigin / TensorFeed / the x402.json
+		// well-known proposal all parse {version, resources:[abs URLs]}.
+		const r = await appPaid.inject({ method: 'GET', url: '/.well-known/x402' });
+		const body = r.json();
+		expect(body.version).toBe(1);
+		expect(Array.isArray(body.resources)).toBe(true);
+		expect(body.resources).toContain('https://api.seneschal.space/v1/premium/opportunities');
+		for (const res of body.resources) expect(res).toMatch(/^https:\/\/api\.seneschal\.space\//);
+		// Free-sample pointers ride in the product block.
+		const defi = body.service.products.find((p) => p.name === 'DeFi + builder data');
+		expect(defi.free_samples).toContain('https://api.seneschal.space/v1/premium/opportunities/sample');
+	});
+
+	test('the manifest is served identically at the crawler alias paths', async () => {
+		// Production logs showed ~1,600 404s/week on these before aliasing.
+		const canonical = (await appPaid.inject({ method: 'GET', url: '/.well-known/x402' })).json();
+		for (const alias of ['/.well-known/x402.json', '/x402-resources', '/.well-known/x402-resources']) {
+			const r = await appPaid.inject({ method: 'GET', url: alias });
+			expect(r.statusCode).toBe(200);
+			expect(r.json()).toEqual(canonical);
+		}
 	});
 
 	test('GET /v1/premium/opportunities returns the feed when middleware not installed', async () => {
@@ -702,6 +746,51 @@ describe('penny oracle — paywall enabled', () => {
 		const r = await appPaid2.inject({ method: 'GET', url: '/v1/q/liquidatable?addr=nope' });
 		expect(r.statusCode).toBe(400);
 	});
+
+	test('GET /v1/q/block-value returns network-wide percentile shape', async () => {
+		const r = await appPaid2.inject({ method: 'GET', url: '/v1/q/block-value?window=24h&pct=50' });
+		expect(r.statusCode).toBe(200);
+		const body = r.json();
+		expect(body.window).toBe('24h');
+		expect(body.pct).toBe(50);
+		expect(typeof body.total_slots).toBe('number');
+		expect(typeof body.value_eth).toBe('number');
+		expect(typeof body.max_eth).toBe('number');
+	});
+
+	test('GET /v1/premium/builder-bids.csv streams a CSV attachment', async () => {
+		const r = await appPaid2.inject({ method: 'GET', url: '/v1/premium/builder-bids.csv?window_ms=86400000' });
+		expect(r.statusCode).toBe(200);
+		expect(r.headers['content-type']).toContain('text/csv');
+		expect(r.headers['content-disposition']).toContain('attachment');
+		expect(r.headers['x-row-count']).toBeDefined();
+		expect(r.body.split('\n')[0]).toBe('block,ts_ms,iso_time,miner,builder,actual_total_eth,actual_priority_eth,actual_coinbase_eth,shadow_bid_eth,would_have_won,tx_count');
+	});
+
+	test('GET /v1/premium/builder-bids.csv rejects a too-large block span with 400', async () => {
+		const r = await appPaid2.inject({ method: 'GET', url: '/v1/premium/builder-bids.csv?from_block=0&to_block=200000' });
+		expect(r.statusCode).toBe(400);
+	});
+});
+
+describe('trust/status — /v1/status', () => {
+	test('GET /v1/status returns a composed rollup with an overall verdict', async () => {
+		const r = await app.inject({ method: 'GET', url: '/v1/status' });
+		expect(r.statusCode).toBe(200);
+		const body = r.json();
+		expect(['ok', 'partial', 'degraded']).toContain(body.overall);
+		expect(typeof body.service).toBe('string');
+		expect(Array.isArray(body.components)).toBe(true);
+		const api = body.components.find((c) => c.name === 'api');
+		expect(api.ok).toBe(true);
+		// builder data fixture was just written → fresh, so present + ok
+		const data = body.components.find((c) => c.name === 'builder_data');
+		expect(data.ok).toBe(true);
+		// income disabled in this app → treasury omitted, never throws
+		expect(body.treasury).toBeNull();
+		expect(body.links.stats).toBe('https://stats.seneschal.space');
+		expect(body.links.board).toBe('https://board.seneschal.space');
+	});
 });
 
 describe('penny oracle — privacy-chain routes', () => {
@@ -710,7 +799,19 @@ describe('penny oracle — privacy-chain routes', () => {
 		'get_info': { result: { height: 100, target_height: 0, synchronized: true, tx_pool_size: 7, top_block_hash: 'h' } },
 		'get_fee_estimate': { result: { fee: 1234, quantization_mask: 10 } },
 		'get_last_block_header': { result: { block_header: { height: 100, hash: 'h', timestamp: 1, difficulty: 2, block_size: 3 } } },
-		'getblockchaininfo': { result: { blocks: 200, headers: 200, estimatedheight: 200, verificationprogress: 0.9999, bestblockhash: 'b', chain: 'main' } },
+		'getblockchaininfo': { result: {
+			blocks: 200, headers: 200, estimatedheight: 200, verificationprogress: 0.9999, bestblockhash: 'b', chain: 'main',
+			chainSupply: { chainValueZat: 1680265329054480 },
+			valuePools: [
+				{ id: 'transparent', chainValueZat: 1234266219820309 },
+				{ id: 'sprout',      chainValueZat: 2540941766914 },
+				{ id: 'sapling',     chainValueZat: 62070775152192 },
+				{ id: 'orchard',     chainValueZat: 282469597361299 },
+				{ id: 'ironwood',    chainValueZat: 94156532453766 },
+				{ id: 'lockbox',     chainValueZat: 4761262500000 }
+			],
+			upgrades: { '9e2f0e6c': { name: 'NU6.3', activationheight: 4134000, status: 'active' } }
+		} },
 		'getmempoolinfo': { result: { size: 9, bytes: 1000 } },
 		'getbestblockhash': { result: 'beef' },
 		'getblockheader': { result: { height: 200, time: 1, difficulty: 1, size: 1 } }
@@ -781,6 +882,73 @@ describe('penny oracle — privacy-chain routes', () => {
 		expect(body.height).toBe(200);
 	});
 
+	test('GET /v1/q/zec/pools surfaces value pools + Ironwood migration readout', async () => {
+		const r = await appChain.inject({ method: 'GET', url: '/v1/q/zec/pools' });
+		expect(r.statusCode).toBe(200);
+		const body = r.json();
+		expect(body.chain).toBe('zcash');
+		expect(body.pools.ironwood.zat).toBe(94156532453766);
+		expect(body.ironwood.activated).toBe(true);
+		// ironwood / (ironwood + orchard) = 94156… / 376626… = 25%
+		expect(body.ironwood.migration_pct).toBeCloseTo(25, 1);
+		expect(body.shielded_pct).toBeGreaterThan(20);
+	});
+
+	test('GET /v1/zec/ironwood (free) returns tracker payload + context', async () => {
+		const r = await appChain.inject({ method: 'GET', url: '/v1/zec/ironwood' });
+		expect(r.statusCode).toBe(200);
+		const body = r.json();
+		expect(body.ironwood.migration_pct).toBeCloseTo(25, 1);
+		expect(body.context.penny_fact).toContain('/v1/q/zec/pools');
+		expect(body.context.spec).toContain('zip-0229');
+		expect(body.context.history).toContain('/v1/zec/ironwood/history');
+		// free endpoint is cached — second hit shouldn't change the answer
+		const r2 = await appChain.inject({ method: 'GET', url: '/v1/zec/ironwood' });
+		expect(r2.json().ironwood.pool_zec).toBe(body.ironwood.pool_zec);
+	});
+
+	test('GET /v1/zec/ironwood/history serves recorded series with window + downsample caps', async () => {
+		const histPath = join(tmpRoot, 'zec-pools.jsonl');
+		const now = Date.now();
+		const lines = [];
+		for (let i = 0; i < 30; i++) {
+			lines.push(JSON.stringify({ t_ms: now - (30 - i) * 15 * 60_000, height: 3_200_000 + i, orchard_zec: 2_000_000 - i, ironwood_zec: i, migration_pct: null }) + '\n');
+		}
+		writeFileSync(histPath, lines.join(''));
+		const appHist = await buildApp({
+			db,
+			sparkPath,
+			morphoPath,
+			shadowPath,
+			rateLimit: false,
+			logger: false,
+			installX402: false,
+			incomeCfg: { enabled: false, reason: 'disabled-in-tests' },
+			chainRpcUrls: { monero: 'http://stub-monero', zcash: 'http://stub-zcash' },
+			chainRpcConfigured: { monero: true, zcash: true },
+			fetchImpl: stubFetch,
+			zecHistoryPath: histPath,
+			x402Cfg: { enabled: false, routes: {} }
+		});
+		const r = await appHist.inject({ method: 'GET', url: '/v1/zec/ironwood/history?max_points=10' });
+		expect(r.statusCode).toBe(200);
+		const body = r.json();
+		expect(body.enabled).toBe(true);
+		expect(body.total_rows).toBe(30);
+		expect(body.series.length).toBeLessThanOrEqual(10);
+		expect(body.series[0].height).toBe(3_200_000);
+		expect(body.series[body.series.length - 1].height).toBe(3_200_029);
+		expect(body.cadence).toBe('15min');
+		// tight window drops old rows
+		const rWin = await appHist.inject({ method: 'GET', url: '/v1/zec/ironwood/history?window_ms=3600000' });
+		expect(rWin.json().total_rows).toBeLessThan(30);
+		// missing file (default path) degrades to enabled:false, not 5xx
+		const rMiss = await appChain.inject({ method: 'GET', url: '/v1/zec/ironwood/history' });
+		expect(rMiss.statusCode).toBe(200);
+		expect(rMiss.json().enabled).toBe(false);
+		await appHist.close();
+	});
+
 	test('second call hits cache (no fresh upstream)', async () => {
 		const r1 = await appChain.inject({ method: 'GET', url: '/v1/q/xmr/mempool' });
 		const r2 = await appChain.inject({ method: 'GET', url: '/v1/q/xmr/mempool' });
@@ -813,6 +981,9 @@ describe('penny oracle — privacy-chain routes', () => {
 		const r = await appUnset.inject({ method: 'GET', url: '/v1/q/xmr/height' });
 		expect(r.statusCode).toBe(503);
 		expect(r.json().error.code).toBe('chain_not_configured');
+		const rIron = await appUnset.inject({ method: 'GET', url: '/v1/zec/ironwood' });
+		expect(rIron.statusCode).toBe(503);
+		expect(rIron.json().error.code).toBe('chain_not_configured');
 		await appUnset.close();
 	});
 
@@ -1517,5 +1688,235 @@ describe('/v1/flashloan/providers', () => {
 		expect(r.statusCode).toBe(200);
 		const body = r.json();
 		expect(body.providers.every(p => p.supports_multi_asset)).toBe(true);
+	});
+});
+
+describe('x402 demand funnel — /v1/stats/x402', () => {
+	let appMetrics;
+	let store;
+
+	beforeAll(async () => {
+		// Inject our own in-memory funnel store so the test is fully
+		// deterministic (no facilitator, no real @x402 middleware). The
+		// classifier + recorder are unit-tested in x402-metrics.test.js;
+		// here we verify the endpoint wiring, the overview fold-in and
+		// the "un-paid 200 is never counted" guard at the HTTP layer.
+		store = createX402MetricsStore({ path: ':memory:' });
+		store.recordChallenge('/v1/q/xmr/height');
+		store.recordChallenge('/v1/q/xmr/height');
+		store.recordChallenge('/v1/premium/builder-stats');
+		store.recordSettlement('/v1/q/xmr/height');
+
+		appMetrics = await buildApp({
+			db, sparkPath, morphoPath, shadowPath,
+			rateLimit: false, logger: false, installX402: false,
+			incomeCfg: { enabled: false, reason: 'disabled-in-tests' },
+			x402MetricsStore: store,
+			x402Cfg: {
+				enabled: true,
+				recipient: '0x1234567890abcdef1234567890abcdef12345678',
+				network: 'eip155:8453',
+				facilitatorUrl: 'https://x402.org/facilitator',
+				routes: {
+					'GET /v1/premium/opportunities': {
+						accepts: {
+							scheme: 'exact',
+							payTo: '0x1234567890abcdef1234567890abcdef12345678',
+							price: '$0.05',
+							network: 'eip155:8453',
+							maxTimeoutSeconds: 120
+						},
+						description: 'premium opportunity feed',
+						mimeType: 'application/json'
+					}
+				}
+			}
+		});
+	});
+
+	afterAll(async () => {
+		await appMetrics?.close?.();
+	});
+
+	test('GET /v1/stats/x402 returns the seeded funnel summary', async () => {
+		const r = await appMetrics.inject({ method: 'GET', url: '/v1/stats/x402' });
+		expect(r.statusCode).toBe(200);
+		const body = r.json();
+		expect(body.enabled).toBe(true);
+		expect(body.totals.challenges).toBe(3);
+		expect(body.totals.settlements).toBe(1);
+		expect(body.totals.conversion_pct).toBeCloseTo(33.3, 1);
+		expect(body.by_route[0].route).toBe('/v1/q/xmr/height');
+		expect(Array.isArray(body.daily)).toBe(true);
+	});
+
+	test('GET /v1/stats/overview folds in the compact x402_demand block', async () => {
+		const r = await appMetrics.inject({ method: 'GET', url: '/v1/stats/overview' });
+		expect(r.statusCode).toBe(200);
+		const body = r.json();
+		expect(body.x402_demand).toBeDefined();
+		expect(body.x402_demand.enabled).toBe(true);
+		expect(body.x402_demand.totals.challenges).toBe(3);
+		expect(Array.isArray(body.x402_demand.top_routes)).toBe(true);
+		expect(body.x402_demand.top_routes.length).toBeGreaterThan(0);
+	});
+
+	test('an un-paid 200 on a paid route is NOT counted as a settlement', async () => {
+		const before = store.summary().totals.settlements;
+		// installX402:false → handler runs and 200s without a payment
+		// receipt header. The onResponse hook must classify this as
+		// "not a sale" so the dashboard never overstates revenue.
+		const r = await appMetrics.inject({ method: 'GET', url: '/v1/premium/opportunities?limit=1' });
+		expect(r.statusCode).toBe(200);
+		expect(store.summary().totals.settlements).toBe(before);
+	});
+
+	test('GET /v1/stats/x402 reports disabled when no store is present', async () => {
+		const appOff = await buildApp({
+			db, sparkPath, morphoPath, shadowPath,
+			rateLimit: false, logger: false, installX402: false,
+			incomeCfg: { enabled: false, reason: 'disabled-in-tests' },
+			x402Cfg: { enabled: false, reason: 'no recipient' }
+		});
+		const r = await appOff.inject({ method: 'GET', url: '/v1/stats/x402' });
+		expect(r.statusCode).toBe(200);
+		expect(r.json().enabled).toBe(false);
+		await appOff.close();
+	});
+});
+
+describe('paid notice board — /v1/board', () => {
+	let appBoard;
+	let boardDb;
+
+	beforeAll(async () => {
+		// Inject an in-memory board DB so the test stays hermetic (no
+		// /var/lib writes). x402 enabled so the boost route wires up; we
+		// don't settle (installX402:false) — the boost gateway logic is
+		// unit-tested in payments-gateway. Here we verify Seneschal's five
+		// boards mount and fold into the overview.
+		boardDb = openBoardDb(':memory:');
+		appBoard = await buildApp({
+			db, sparkPath, morphoPath, shadowPath,
+			rateLimit: false, logger: false, installX402: false,
+			incomeCfg: { enabled: false, reason: 'disabled-in-tests' },
+			boardDb,
+			x402Cfg: {
+				enabled: true,
+				recipient: '0x1234567890abcdef1234567890abcdef12345678',
+				network: 'eip155:8453',
+				facilitatorUrl: 'https://x402.org/facilitator',
+				routes: {}
+			}
+		});
+	});
+
+	afterAll(async () => {
+		await appBoard?.close?.();
+		boardDb?.close?.();
+	});
+
+	test('GET /v1/board lists Seneschal\u2019s five boards', async () => {
+		const r = await appBoard.inject({ method: 'GET', url: '/v1/board' });
+		expect(r.statusCode).toBe(200);
+		const ids = r.json().boards.map((b) => b.id);
+		expect(ids).toEqual(['seneschal-features', 'data-requests', 'agent-services', 'bounties', 'announcements']);
+	});
+
+	test('free post → 201, then appears on its board and in the overview', async () => {
+		const post = await appBoard.inject({
+			method: 'POST', url: '/v1/board/seneschal-features',
+			payload: { title: 'Add a webhook for builder share', body: 'ping me when my share crosses 5%', handle: 'searcher-9' }
+		});
+		expect(post.statusCode).toBe(201);
+		const created = post.json();
+		expect(created.ownerToken).toBeTruthy();
+
+		const list = await appBoard.inject({ method: 'GET', url: '/v1/board/seneschal-features' });
+		expect(list.json().count).toBe(1);
+		expect(list.json().notices[0].title).toBe('Add a webhook for builder share');
+
+		const overview = await appBoard.inject({ method: 'GET', url: '/v1/stats/overview' });
+		const nb = overview.json().notice_board;
+		expect(nb.enabled).toBe(true);
+		expect(nb.boards.find((b) => b.id === 'seneschal-features').live).toBe(1);
+		expect(nb.totals.live).toBe(1);
+	});
+
+	test('boost with no payment returns a 402 x402 challenge', async () => {
+		const created = (await appBoard.inject({
+			method: 'POST', url: '/v1/board/data-requests',
+			payload: { title: 'Historical builder bids CSV', body: 'would pay for a dump' }
+		})).json();
+		const boost = await appBoard.inject({
+			method: 'POST', url: `/v1/board/data-requests/${created.id}/boost`,
+			payload: { amountAtomic: 1_000_000 }
+		});
+		expect(boost.statusCode).toBe(402);
+		const challenge = JSON.parse(Buffer.from(boost.headers['payment-required'], 'base64').toString());
+		expect(challenge.accepts[0].amount).toBe('1000000');
+	});
+
+	test('unknown board → 404', async () => {
+		const r = await appBoard.inject({ method: 'GET', url: '/v1/board/not-a-board' });
+		expect(r.statusCode).toBe(404);
+	});
+});
+
+describe('gopher directory routes — /.well-known/agent', () => {
+	let appGopher;
+	const calls = [];
+
+	beforeAll(async () => {
+		// Inject a stub directory so the route test is hermetic (the real
+		// directory's registry mirror would hit the network; its logic is
+		// unit-tested in gopher-directory.test.js). Here we only verify the
+		// HTTP wiring: selector construction + format/cursor passthrough.
+		const stub = {
+			resolve: async (selector, opts) => {
+				calls.push({ selector, opts });
+				return { status: 200, contentType: 'application/gopher; charset=utf-8', body: `1ok\t${selector}\r\n.\r\n` };
+			}
+		};
+		appGopher = await buildApp({
+			db, sparkPath, morphoPath, shadowPath,
+			rateLimit: false, logger: false, installX402: false,
+			incomeCfg: { enabled: false, reason: 'disabled-in-tests' },
+			gopherDirectory: stub
+		});
+	});
+
+	afterAll(async () => { if (appGopher) await appGopher.close(); });
+
+	test('root → 200 application/gopher, resolves the root selector', async () => {
+		const r = await appGopher.inject({ method: 'GET', url: '/.well-known/agent.gopher' });
+		expect(r.statusCode).toBe(200);
+		expect(r.headers['content-type']).toMatch(/application\/gopher/);
+		expect(calls.at(-1).selector).toBe(AGENT_ROOT_SELECTOR);
+		expect(calls.at(-1).opts.format).toBe('gopher');
+	});
+
+	test('section + ?format=json passes through', async () => {
+		await appGopher.inject({ method: 'GET', url: '/.well-known/agent/seneschal?format=json' });
+		expect(calls.at(-1).selector).toBe(`${AGENT_BASE}/seneschal`);
+		expect(calls.at(-1).opts.format).toBe('json');
+	});
+
+	test('registry ?cursor passes through', async () => {
+		await appGopher.inject({ method: 'GET', url: '/.well-known/agent/registry?cursor=ABC' });
+		expect(calls.at(-1).selector).toBe(`${AGENT_BASE}/registry`);
+		expect(calls.at(-1).opts.cursor).toBe('ABC');
+	});
+
+	test('per-site drill-in (multi-segment) resolves the full selector', async () => {
+		// The route is a wildcard, not a single :section — /<site>/<section>
+		// must reach the resolver intact or the standardised About/Agents/Actions
+		// drill-ins 404 (regression: the route used to match one segment only).
+		const r = await appGopher.inject({ method: 'GET', url: '/.well-known/agent/winbit32/actions' });
+		expect(r.statusCode).toBe(200);
+		expect(calls.at(-1).selector).toBe(`${AGENT_BASE}/winbit32/actions`);
+		await appGopher.inject({ method: 'GET', url: '/.well-known/agent/secresea/about?format=json' });
+		expect(calls.at(-1).selector).toBe(`${AGENT_BASE}/secresea/about`);
+		expect(calls.at(-1).opts.format).toBe('json');
 	});
 });

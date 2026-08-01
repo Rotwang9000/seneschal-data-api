@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Seneschal — Status &amp; Trust</title>
+<meta name="description" content="Live status for Seneschal: API + ops health, privacy-chain nodes, builder-data freshness, the x402 payment funnel, and on-chain settlement receipts you can verify yourself on Basescan.">
+<link rel="preconnect" href="https://api.seneschal.space">
+<style>
+:root {
+	color-scheme: dark;
+	--bg:#0d1117; --panel:#161b22; --panel-2:#1c2129; --border:#30363d;
+	--fg:#e6edf3; --muted:#8b949e; --accent:#58a6ff;
+	--good:#3fb950; --warn:#d29922; --bad:#f85149; --gold:#e3b341;
+	--mono:ui-monospace,"JetBrains Mono",Consolas,"Liberation Mono",monospace;
+}
+* { box-sizing:border-box }
+html,body { margin:0; background:var(--bg); color:var(--fg) }
+body { font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; min-height:100vh; padding:1.5em 1em 4em }
+main { max-width:900px; margin:0 auto }
+a { color:var(--accent); text-decoration:none }
+a:hover { text-decoration:underline }
+code,.mono { font-family:var(--mono); font-size:0.9em }
+h1,h2,h3 { font-weight:600 }
+
+header { display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:1em; margin-bottom:1.2em }
+header h1 { margin:0; font-size:1.4em }
+header .sub { color:var(--muted); margin-top:.2em; font-size:.95em }
+header nav { display:flex; gap:1.1em; font-size:.9em }
+header nav a { color:var(--muted) }
+
+.panel { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:1.1em 1.2em; margin-bottom:1.2em }
+.verdict { display:flex; align-items:center; gap:1em; flex-wrap:wrap }
+.badge { font-size:1.1em; font-weight:700; padding:.35em 1em; border-radius:999px; letter-spacing:.02em; text-transform:uppercase }
+.badge.ok { background:#10261a; border:1px solid #1d572f; color:var(--good) }
+.badge.partial { background:#2a2410; border:1px solid #5c4a1f; color:var(--warn) }
+.badge.degraded { background:#2d1416; border:1px solid #5c2226; color:var(--bad) }
+.badge.unknown { background:var(--panel-2); border:1px solid var(--border); color:var(--muted) }
+.verdict .meta { color:var(--muted); font-size:.88em; font-family:var(--mono) }
+
+h2 { font-size:1.05em; margin:.1em 0 .8em }
+.components { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:.6em }
+.comp { display:flex; align-items:flex-start; gap:.6em; background:var(--panel-2); border:1px solid var(--border); border-radius:6px; padding:.6em .8em }
+.dot { width:.7em; height:.7em; border-radius:50%; margin-top:.35em; flex:none; background:var(--muted) }
+.dot.ok { background:var(--good); box-shadow:0 0 6px #3fb95066 }
+.dot.bad { background:var(--bad); box-shadow:0 0 6px #f8514966 }
+.comp .name { font-weight:600; text-transform:capitalize }
+.comp .detail { color:var(--muted); font-size:.82em; font-family:var(--mono); word-break:break-word }
+
+.grid2 { display:grid; grid-template-columns:1fr 1fr; gap:1.2em }
+@media (max-width:720px){ .grid2 { grid-template-columns:1fr } }
+.kv { display:flex; justify-content:space-between; gap:1em; padding:.35em 0; border-bottom:1px dashed var(--border); font-size:.92em }
+.kv:last-child { border-bottom:none }
+.kv .k { color:var(--muted) }
+.kv .v { font-family:var(--mono); text-align:right; word-break:break-all }
+.v.good { color:var(--good) } .v.warn { color:var(--warn) }
+.note { color:var(--muted); font-size:.82em; margin-top:.7em; line-height:1.5 }
+.cta { display:inline-block; margin-top:.8em; background:var(--panel-2); border:1px solid var(--border); border-radius:6px; padding:.45em .9em; font-size:.85em }
+.cta:hover { border-color:var(--accent); text-decoration:none }
+.status-line { color:var(--muted); font-size:.82em; margin:.4em 0 1.2em; font-family:var(--mono) }
+footer { color:var(--muted); font-size:.82em; margin-top:2em; text-align:center }
+.err { background:#2d1416; border:1px solid #5c2226; color:#ffb4b0; padding:.8em 1em; border-radius:8px; display:none }
+</style>
+</head>
+<body>
+<main>
+	<header>
+		<div>
+			<h1>Seneschal — Status &amp; Trust</h1>
+			<div class="sub">Live health, plus on-chain receipts you can verify yourself.</div>
+		</div>
+		<nav>
+			<a href="https://stats.seneschal.space">Stats</a>
+			<a href="https://board.seneschal.space">Board</a>
+			<a href="https://docs.seneschal.space">Docs</a>
+			<a href="https://api.seneschal.space/v1/status">JSON</a>
+		</nav>
+	</header>
+
+	<div id="err" class="err"></div>
+
+	<div class="panel">
+		<div class="verdict">
+			<span id="badge" class="badge unknown">…</span>
+			<div class="meta">
+				<span id="svc">seneschal-data-api</span> ·
+				<span id="ver"></span>
+			</div>
+		</div>
+		<div id="status-line" class="status-line">loading…</div>
+		<div class="components" id="components"></div>
+	</div>
+
+	<div class="grid2">
+		<div class="panel">
+			<h2>Treasury &amp; settlements</h2>
+			<div id="treasury"></div>
+		</div>
+		<div class="panel">
+			<h2>x402 payment funnel</h2>
+			<div id="x402"></div>
+		</div>
+	</div>
+
+	<div class="panel">
+		<h2>Live services</h2>
+		<div class="grid2">
+			<div id="watch"></div>
+			<div id="board"></div>
+		</div>
+	</div>
+
+	<footer>
+		Auto-refreshes every 30&nbsp;s · raw: <a href="https://api.seneschal.space/v1/status">/v1/status</a> ·
+		ops detail: <a href="https://api.seneschal.space/v1/ops/health">/v1/ops/health</a>
+	</footer>
+</main>
+<script>
+const API = 'https://api.seneschal.space';
+const $ = (id) => document.getElementById(id);
+
+function esc(s) {
+	return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+}
+const usd = (n) => n == null ? '—' : '$' + Number(n).toFixed(2);
+const num = (n) => n == null ? '—' : Number(n).toLocaleString('en-GB');
+
+function fmtAge(ms) {
+	const s = Math.max(0, Math.round(Number(ms) / 1000));
+	if (s < 90) return s + 's ago';
+	if (s < 5400) return Math.round(s / 60) + 'm ago';
+	if (s < 172800) return Math.round(s / 3600) + 'h ago';
+	return Math.round(s / 86400) + 'd ago';
+}
+
+function renderComponents(list) {
+	$('components').innerHTML = (list || []).map((c) => `
+		<div class="comp">
+			<span class="dot ${c.ok ? 'ok' : 'bad'}"></span>
+			<div>
+				<div class="name">${esc(c.name.replace(/_/g, ' '))}</div>
+				<div class="detail">${esc(c.detail || (c.ok ? 'ok' : 'down'))}</div>
+			</div>
+		</div>
+	`).join('');
+}
+
+function renderTreasury(t) {
+	const el = $('treasury');
+	if (!t) {
+		el.innerHTML = '<div class="note">Treasury reporting is disabled on this deployment.</div>';
+		return;
+	}
+	const rows = [
+		['Recipient', t.recipient ? `<span title="${esc(t.recipient)}">${esc(t.recipient.slice(0, 10))}…${esc(t.recipient.slice(-6))}</span>` : '—'],
+		['USDC balance', t.usdc_balance == null ? '—' : usd(t.usdc_balance)],
+		['Treasury (USD)', t.treasury_usd == null ? '—' : usd(t.treasury_usd)]
+	];
+	el.innerHTML = rows.map(([k, v]) => `<div class="kv"><span class="k">${k}</span><span class="v">${v}</span></div>`).join('')
+		+ (t.receipts_url ? `<a class="cta" href="${esc(t.receipts_url)}" target="_blank" rel="noopener">Verify on-chain receipts on Basescan ↗</a>` : '')
+		+ `<div class="note">Every paid x402 call settles as a USDC transfer to the recipient above. The Basescan link <strong>is</strong> the settlement ledger — don't take our word for it.</div>`;
+}
+
+function renderX402(x) {
+	const el = $('x402');
+	if (!x) {
+		el.innerHTML = '<div class="note">No x402 metrics yet.</div>';
+		return;
+	}
+	const conv = x.conversion_pct == null ? '—' : x.conversion_pct + '%';
+	const rows = [
+		['Window', x.window_days ? `last ${x.window_days}d` : '—'],
+		['Challenges (402)', num(x.challenges)],
+		['Paid + settled', `<span class="${(x.settlements > 0) ? 'good' : 'warn'}">${num(x.settlements)}</span>`],
+		['Conversion', conv]
+	];
+	el.innerHTML = rows.map(([k, v]) => `<div class="kv"><span class="k">${k}</span><span class="v">${v}</span></div>`).join('')
+		+ `<div class="note">${esc(x.note || '')}</div>`;
+}
+
+function renderMini(elId, title, obj, map) {
+	const el = $(elId);
+	if (!obj) {
+		el.innerHTML = `<h3 style="font-size:.92em;margin:.1em 0 .5em">${esc(title)}</h3><div class="note">not running</div>`;
+		return;
+	}
+	el.innerHTML = `<h3 style="font-size:.92em;margin:.1em 0 .5em">${esc(title)}</h3>`
+		+ map.map(([k, label, fmt]) => `<div class="kv"><span class="k">${esc(label)}</span><span class="v">${(fmt || num)(obj[k])}</span></div>`).join('');
+}
+
+async function load() {
+	try {
+		const r = await fetch(`${API}/v1/status`, { headers: { accept: 'application/json' } });
+		if (!r.ok) throw new Error(`HTTP ${r.status}`);
+		const d = await r.json();
+		$('err').style.display = 'none';
+
+		const badge = $('badge');
+		badge.textContent = d.overall || 'unknown';
+		badge.className = 'badge ' + (['ok', 'partial', 'degraded'].includes(d.overall) ? d.overall : 'unknown');
+		$('svc').textContent = d.service || 'seneschal';
+		$('ver').textContent = d.version ? 'v' + d.version : '';
+
+		renderComponents(d.components);
+		renderTreasury(d.treasury);
+		renderX402(d.x402);
+		renderMini('watch', 'Private Watch', d.private_watch, [
+			['active', 'Active watches', num],
+			['deliveries', 'Webhooks delivered', num]
+		]);
+		renderMini('board', 'Notice board', d.notice_board, [
+			['live', 'Live notices', num],
+			['paid', 'Boosted', num],
+			['weight_usd', 'Board revenue', usd]
+		]);
+
+		$('status-line').textContent = `as of ${new Date(d.as_of_ms).toLocaleString('en-GB')} · refreshed ${new Date().toLocaleTimeString('en-GB')}`;
+	} catch (e) {
+		const err = $('err');
+		err.style.display = 'block';
+		err.textContent = `Could not load status: ${e.message}. The API may be briefly unavailable — this page retries automatically.`;
+		$('status-line').textContent = 'retrying…';
+	}
+}
+
+load();
+setInterval(load, 30000);
+</script>
+</body>
+</html>

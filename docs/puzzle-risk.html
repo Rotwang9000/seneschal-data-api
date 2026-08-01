@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Seneschal — Puzzle / Bounty Contract Risk Feed</title>
+<meta name="description" content="Live risk classification for puzzle / CTF / bounty contracts: which funded 'bounties' can never pay a solver (locked_no_payout, e.g. TeikhosBounty), which pay the solver but get front-run in the public mempool (frontrun_bait → submit privately), and which are genuinely claimable. Free summary + x402 premium feed.">
+<link rel="preconnect" href="https://api.seneschal.space">
+<link rel="preconnect" href="https://cdn.jsdelivr.net">
+<style>
+:root {
+	color-scheme: dark;
+	--bg:        #0d1117;
+	--panel:     #161b22;
+	--panel-2:   #1c2129;
+	--border:    #30363d;
+	--fg:        #e6edf3;
+	--muted:     #8b949e;
+	--accent:    #58a6ff;
+	--accent-2:  #79c0ff;
+	--good:      #3fb950;
+	--warn:      #d29922;
+	--bad:       #f85149;
+	--locked:    #8b949e;
+	--frontrun:  #d29922;
+	--claimable: #3fb950;
+	--mono:      ui-monospace, "JetBrains Mono", Consolas, "Liberation Mono", monospace;
+}
+* { box-sizing: border-box }
+html, body { margin: 0; background: var(--bg); color: var(--fg) }
+body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; min-height: 100vh; padding: 1.5em 1em 4em }
+main { max-width: 1180px; margin: 0 auto }
+a { color: var(--accent); text-decoration: none }
+a:hover { text-decoration: underline }
+code, .mono { font-family: var(--mono); font-size: 0.92em }
+pre { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 0.9em 1em; overflow: auto; font-family: var(--mono); font-size: 0.85em; line-height: 1.45 }
+
+header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 1em; margin-bottom: 1.2em }
+header h1 { margin: 0; font-size: 1.4em; font-weight: 600 }
+header .sub { color: var(--muted); margin-top: .2em; font-size: 0.95em }
+header nav { display: flex; gap: 1em; font-size: 0.9em; flex-wrap: wrap }
+header nav a { color: var(--muted) }
+#refresh-status { color: var(--muted); font-size: 0.8em; font-family: var(--mono); white-space: nowrap }
+#refresh-status .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin-right: 0.4em; vertical-align: 1px }
+#refresh-status.loading .dot { background: var(--warn); animation: pulse 0.8s ease-in-out infinite alternate }
+#refresh-status.error .dot { background: var(--bad) }
+@keyframes pulse { from { opacity: .3 } to { opacity: 1 } }
+
+.intro { background: linear-gradient(180deg, rgba(210,153,34,0.08), rgba(210,153,34,0.0)); border: 1px solid var(--border); border-left: 3px solid var(--warn); border-radius: 8px; padding: 1.1em 1.2em; margin-bottom: 1.2em }
+.intro h2 { margin: 0 0 .4em; font-size: 1.05em; color: var(--fg) }
+.intro p { margin: 0.4em 0; color: var(--muted) }
+.intro strong { color: var(--fg) }
+
+.grid { display: grid; gap: 1em; grid-template-columns: repeat(12, minmax(0, 1fr)) }
+.kpi-strip { display: grid; gap: 1em; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); margin-bottom: 1em }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 1.1em 1.2em; min-width: 0 }
+.panel h2 { margin: 0 0 .8em; font-size: 0.85em; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted) }
+.panel.span-4 { grid-column: span 4 }
+.panel.span-5 { grid-column: span 5 }
+.panel.span-6 { grid-column: span 6 }
+.panel.span-7 { grid-column: span 7 }
+.panel.span-8 { grid-column: span 8 }
+.panel.span-12 { grid-column: span 12 }
+@media (max-width: 900px) {
+	.panel.span-4, .panel.span-5 { grid-column: span 6 }
+	.panel.span-6, .panel.span-7, .panel.span-8 { grid-column: span 12 }
+}
+@media (max-width: 540px) {
+	.panel.span-4, .panel.span-5, .panel.span-6 { grid-column: span 12 }
+}
+
+.kpi-value { font: 600 1.8em/1.1 var(--mono); color: var(--fg); margin: 0.1em 0 0.15em; word-break: break-word }
+.kpi-sub { color: var(--muted); font-size: 0.85em }
+.kpi-value.bad  { color: var(--bad) }
+.kpi-value.warn { color: var(--warn) }
+.kpi-value.good { color: var(--good) }
+.kpi-value.locked { color: var(--locked) }
+
+table { width: 100%; border-collapse: collapse; font-size: 0.9em }
+th, td { padding: 0.45em 0.6em; text-align: left }
+th { font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--border); font-size: 0.82em; text-transform: uppercase; letter-spacing: 0.03em }
+tbody tr:hover { background: var(--panel-2) }
+td .addr { font-family: var(--mono); font-size: 0.92em; color: var(--accent) }
+td.num { font-family: var(--mono); text-align: right }
+.badge { display: inline-block; padding: 0.05em 0.5em; border-radius: 3px; font-family: var(--mono); font-size: 0.8em; font-weight: 600; white-space: nowrap }
+.badge.locked_no_payout { background: rgba(139,148,158,.18); color: var(--locked) }
+.badge.frontrun_bait { background: rgba(210,153,34,.18); color: var(--frontrun) }
+.badge.owner_only_payout { background: rgba(88,166,255,.16); color: var(--accent) }
+.badge.claimable { background: rgba(63,185,80,.18); color: var(--claimable) }
+.badge.indeterminate, .badge.unfunded { background: rgba(139,148,158,.12); color: var(--muted) }
+
+.chart-box { position: relative; height: 260px }
+.lead-line { color: var(--muted); margin: 0 0 0.9em; font-size: 0.92em }
+.cta { background: linear-gradient(180deg, rgba(88,166,255,0.10), rgba(88,166,255,0.0)); border: 1px solid var(--border); border-left: 3px solid var(--accent) }
+.cta .price { font: 600 1.4em var(--mono); color: var(--accent-2) }
+.relay-cta { background: linear-gradient(180deg, rgba(210,153,34,0.10), rgba(210,153,34,0.0)); border: 1px solid var(--border); border-left: 3px solid var(--frontrun) }
+.two-col { display: grid; gap: 1.2em; grid-template-columns: 1fr 1fr }
+@media (max-width: 760px) { .two-col { grid-template-columns: 1fr } }
+ul.why { margin: 0.4em 0 0; padding-left: 1.2em; color: var(--muted) }
+ul.why li { margin: 0.35em 0 }
+ul.why strong { color: var(--fg) }
+
+footer { margin-top: 2em; color: var(--muted); font-size: 0.85em; text-align: center }
+footer a { color: var(--muted) }
+.error-banner { background: rgba(248,81,73,.15); border: 1px solid var(--bad); color: var(--bad); padding: .6em 1em; border-radius: 6px; margin-bottom: 1em; display: none }
+.error-banner.visible { display: block }
+.stale-banner { background: rgba(210,153,34,.15); border: 1px solid var(--warn); color: var(--warn); padding: .6em 1em; border-radius: 6px; margin-bottom: 1em; display: none }
+.stale-banner.visible { display: block }
+.stale-note { color: var(--muted); font-size: 0.8em; font-family: var(--mono) }
+.stale-note.fresh { color: var(--good) }
+.stale-note.stale { color: var(--warn); font-weight: 600 }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+	<div>
+		<h1>Puzzle / Bounty Contract Risk</h1>
+		<div class="sub">
+			Can that "funded bounty" actually pay you — and will you get front-run if it can? From the
+			<a href="https://api.seneschal.space">Seneschal data API</a>.
+			Auto-refresh every 60 s. <span id="freshness" class="stale-note"></span>
+		</div>
+	</div>
+	<nav>
+		<a href="https://seneschal.space/">Home</a>
+		<a href="https://relay.seneschal.space/">Private Relay</a>
+		<a href="https://counter-mev.seneschal.space/">Counter-MEV</a>
+		<a href="https://stats.seneschal.space/">Stats</a>
+		<a href="https://docs.seneschal.space/">Docs</a>
+		<a href="https://api.seneschal.space/v1/puzzle-risk/summary">Raw JSON</a>
+	</nav>
+</header>
+
+<div id="error-banner" class="error-banner"></div>
+<div id="stale-banner" class="stale-banner"></div>
+
+<section class="intro">
+	<h2>Why this feed exists</h2>
+	<p>
+		Crypto is full of <strong>"send the answer, win the ETH"</strong> puzzle and
+		bounty contracts. Two traps hide in them. First, some are funded but the
+		funds <strong>can never leave</strong> — there is no payout path in the
+		bytecode at all, so a correct solution pays you <strong>nothing</strong>
+		(the much-shared <code>TeikhosBounty</code> is exactly this). Second, the
+		ones that <em>do</em> pay typically pay <code>msg.sender</code> on a
+		calldata condition — so the moment you broadcast the winning transaction
+		to the public mempool, a generalised front-runner copies your calldata,
+		bids higher gas, and takes the prize.
+	</p>
+	<p>
+		This feed classifies a watchlist of puzzle / CTF / bounty contracts so you
+		know <strong>before you spend a wei</strong>: is it funded? can it pay a
+		solver at all? and if it can, are you exposed to a front-run? When the
+		verdict is <span class="badge frontrun_bait">frontrun_bait</span>, the fix
+		is the <a href="https://relay.seneschal.space/">private transaction
+		relay</a> — submit the winning tx privately and skip the mempool.
+	</p>
+</section>
+
+<div class="kpi-strip">
+	<div class="panel">
+		<h2>Contracts watched</h2>
+		<div id="kpi-watched" class="kpi-value">—</div>
+		<div class="kpi-sub" id="kpi-watched-sub">puzzle / bounty contracts</div>
+	</div>
+	<div class="panel">
+		<h2>Funded right now</h2>
+		<div id="kpi-funded" class="kpi-value">—</div>
+		<div class="kpi-sub" id="kpi-funded-sub">holding a non-zero balance</div>
+	</div>
+	<div class="panel">
+		<h2>ETH locked forever</h2>
+		<div id="kpi-locked" class="kpi-value locked">—</div>
+		<div class="kpi-sub">no payout path — a solution pays nothing</div>
+	</div>
+	<div class="panel">
+		<h2>ETH at front-run risk</h2>
+		<div id="kpi-frontrun" class="kpi-value warn">—</div>
+		<div class="kpi-sub">pays the solver → <a href="https://relay.seneschal.space/">claim privately</a></div>
+	</div>
+</div>
+
+<div class="grid">
+
+	<div class="panel span-7">
+		<h2>Verdicts by classification</h2>
+		<p class="lead-line">Every watched contract lands in exactly one class. <strong>locked_no_payout</strong> = funded but unrecoverable; <strong>frontrun_bait</strong> = pays the solver but exposed in the mempool; <strong>claimable</strong> = pays you and is safe to submit normally.</p>
+		<div class="chart-box"><canvas id="chart-class"></canvas></div>
+	</div>
+	<div class="panel span-5">
+		<h2>ETH at stake by outcome</h2>
+		<p class="lead-line">Where the funded ETH actually sits: dead (locked), at-risk (front-runnable), or genuinely claimable.</p>
+		<div class="chart-box"><canvas id="chart-eth"></canvas></div>
+	</div>
+
+	<div class="panel span-12">
+		<h2>Highest-stake contracts <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--muted)">— free teaser</span></h2>
+		<div style="overflow:auto">
+		<table>
+			<thead><tr><th>Contract</th><th>Label</th><th>Verdict</th><th class="num">Balance</th><th>Front-run?</th><th>Action</th></tr></thead>
+			<tbody id="entries-rows"><tr><td colspan="6" style="color:var(--muted);text-align:center;padding:1em">loading…</td></tr></tbody>
+		</table>
+		</div>
+	</div>
+
+	<!-- Front-run → relay cross-sell -->
+	<div class="panel span-12 relay-cta">
+		<h2>Found a payable bounty? Don't broadcast it</h2>
+		<p class="lead-line">
+			A <span class="badge frontrun_bait">frontrun_bait</span> verdict means the
+			contract <strong>will</strong> pay you — but a generalised front-runner is
+			watching the public mempool and will copy your calldata the instant you
+			submit. The <a href="https://relay.seneschal.space/">Seneschal private
+			transaction relay</a> fans your locally-signed claim out only to block
+			builders (Flashbots, Titan + our own rbuilder), never the public mempool,
+			so there is nothing to copy. Sign locally, relay privately, keep the prize.
+		</p>
+	</div>
+
+	<!-- Premium CTA -->
+	<div class="panel span-12 cta">
+		<h2>Unlock the full annotated watchlist</h2>
+		<p class="lead-line">
+			This page shows free aggregates + a teaser. The <strong>full set</strong> —
+			every contract with its payout-path evidence (verified-source analysis +
+			bytecode value-exit scan), front-run verdict, ETH at stake and claim
+			guidance — is one x402 micropayment away.
+		</p>
+		<div class="two-col">
+			<div>
+				<div class="price" id="cta-price">$0.05 / call</div>
+				<div class="kpi-sub" id="cta-network">USDC on Base · no account, no API key</div>
+				<p class="kpi-sub" style="margin-top:0.8em">Pay-per-call over the <a href="https://docs.x402.org" target="_blank" rel="noopener">x402</a> protocol. Compatible clients (e.g. <code>@x402/fetch</code>) sign + retry automatically.</p>
+			</div>
+			<div>
+				<strong style="font-size:0.9em">Premium endpoint</strong>
+				<pre>GET /v1/premium/puzzle-risk
+  ?classification=frontrun_bait   # or locked_no_payout, claimable…
+  &amp;funded_only=1
+  &amp;limit=1000</pre>
+			</div>
+		</div>
+	</div>
+
+	<!-- How to use -->
+	<div class="panel span-6">
+		<h2>How to use it</h2>
+		<p class="lead-line"><strong>1. Free summary</strong> — counts + ETH rollups + teaser:</p>
+		<pre>curl https://api.seneschal.space/v1/puzzle-risk/summary</pre>
+		<p class="lead-line"><strong>2. One-contract verdict</strong> — free:</p>
+		<pre>curl 'https://api.seneschal.space/v1/puzzle-risk/lookup\
+?address=0xaec7…'</pre>
+		<p class="lead-line"><strong>3. Premium feed</strong> — full annotated set (x402):</p>
+		<pre>import { wrapFetchWithPayment } from '@x402/fetch';
+const f = wrapFetchWithPayment(fetch, wallet);
+const r = await f(
+  'https://api.seneschal.space/v1/premium/puzzle-risk'
+);</pre>
+		<p class="lead-line"><strong>4. MCP</strong> — for AI agents (Claude/Cursor):</p>
+		<pre>tool: seneschal_puzzle_risk
+  { "view": "detail", "classification": "frontrun_bait" }
+  { "address": "0xCONTRACT" }   # single verdict</pre>
+	</div>
+
+	<!-- Why you'd want it -->
+	<div class="panel span-6">
+		<h2>Who pays for this &amp; why</h2>
+		<ul class="why">
+			<li><strong>Puzzle / CTF solvers</strong> — don't burn weeks on a "bounty" whose funds are mathematically unrecoverable, and don't hand your solution to a front-runner when it is payable.</li>
+			<li><strong>Bots &amp; agents</strong> — a cheap, pay-per-call <code>is-this-bounty-real-and-safe?</code> oracle before committing gas to a claim.</li>
+			<li><strong>Researchers &amp; auditors</strong> — a running, evidence-backed census of which on-chain puzzles can actually pay out.</li>
+			<li><strong>Anyone holding a winning calldata</strong> — pair a <span class="badge frontrun_bait">frontrun_bait</span> verdict with the <a href="https://relay.seneschal.space/">private relay</a> and claim without getting sniped.</li>
+		</ul>
+		<p class="kpi-sub" style="margin-top:1em">
+			Every premium row ships its payout-path evidence so you can audit the
+			verdict, not trust a black box. Heuristic — always verify on-chain before
+			acting.
+		</p>
+	</div>
+
+</div>
+
+<footer>
+	<p>
+		Classified by the bot's own producer (<code>scripts/puzzle-risk-scan.js</code>):
+		a bytecode value-exit opcode scan + verified-source payout analysis. Free tier
+		has no auth, no API key, no rate limit beyond DoS protection.
+	</p>
+	<p>
+		<span id="refresh-status"><span class="dot"></span><span id="last-update">loading…</span></span>
+		&nbsp;·&nbsp;
+		<a href="https://github.com/Rotwang9000/seneschal-data-api">Source on GitHub</a>
+	</p>
+</footer>
+
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script>
+const API_BASE = 'https://api.seneschal.space';
+const RELAY_URL = 'https://relay.seneschal.space/';
+const REFRESH_MS = 60_000;
+const CLASS_LABELS = {
+	locked_no_payout: 'Locked (no payout)',
+	frontrun_bait: 'Front-run bait',
+	owner_only_payout: 'Owner-only payout',
+	claimable: 'Claimable',
+	indeterminate: 'Indeterminate',
+	unfunded: 'Unfunded'
+};
+const CLASS_COLOURS = {
+	locked_no_payout: '#8b949e',
+	frontrun_bait: '#d29922',
+	owner_only_payout: '#58a6ff',
+	claimable: '#3fb950',
+	indeterminate: '#6e7681',
+	unfunded: '#484f58'
+};
+Chart.defaults.color = '#8b949e';
+Chart.defaults.borderColor = 'rgba(139,148,158,0.18)';
+Chart.defaults.font.family = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
+
+const fmtNum = n => n == null ? '—' : Number(n).toLocaleString('en-GB');
+const fmtEth = n => (n == null || n === 0) ? (n === 0 ? '0' : '—') : (Number(n) < 0.001 ? Number(n).toExponential(2) : Number(n).toFixed(4)) + ' Ξ';
+const fmtAddr = a => a ? a.slice(0, 6) + '…' + a.slice(-4) : '—';
+const etherscanAddr = a => `https://etherscan.io/address/${a}`;
+const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtDur = s => {
+	if (s == null) return '?';
+	if (s < 60) return `${Math.round(s)}s`;
+	if (s < 3600) return `${Math.floor(s / 60)}m`;
+	if (s < 86400) return `${Math.floor(s / 3600)}h`;
+	return `${Math.floor(s / 86400)}d`;
+};
+
+let chartClass = null, chartEth = null;
+
+function setStatus(state, text) {
+	document.getElementById('refresh-status').className = state;
+	document.getElementById('last-update').textContent = text;
+}
+function showError(msg) { const b = document.getElementById('error-banner'); b.textContent = msg; b.classList.add('visible'); }
+function clearError() { document.getElementById('error-banner').classList.remove('visible'); }
+function showStale(msg) { const b = document.getElementById('stale-banner'); b.textContent = msg; b.classList.add('visible'); }
+function clearStale() { document.getElementById('stale-banner').classList.remove('visible'); }
+
+function renderFreshness(d) {
+	const el = document.getElementById('freshness');
+	const f = d.freshness || {};
+	if (f.age_s == null) { el.className = 'stale-note'; el.textContent = d.present === false ? '' : 'snapshot age unknown'; clearStale(); return; }
+	if (f.stale) {
+		el.className = 'stale-note stale';
+		el.textContent = `⚠ STALE — snapshot ${fmtDur(f.age_s)} old (expected ≤ ${fmtDur(f.stale_after_s)})`;
+		showStale(`⚠ This snapshot is ${fmtDur(f.age_s)} old — older than the ${fmtDur(f.stale_after_s)} freshness budget. The producer may have stalled; treat the figures below as out of date until it recovers.`);
+	} else {
+		el.className = 'stale-note fresh';
+		el.textContent = `snapshot ${fmtDur(f.age_s)} old`;
+		clearStale();
+	}
+}
+
+function renderKpis(d) {
+	const t = d.totals ?? {};
+	document.getElementById('kpi-watched').textContent = fmtNum(t.watched ?? 0);
+	document.getElementById('kpi-funded').textContent = fmtNum(t.funded ?? 0);
+	document.getElementById('kpi-locked').textContent = fmtEth(t.eth_locked_no_payout ?? 0);
+	const fr = t.eth_at_frontrun_risk ?? 0;
+	const elF = document.getElementById('kpi-frontrun');
+	elF.textContent = fmtEth(fr);
+	elF.className = 'kpi-value ' + (fr > 0 ? 'warn' : '');
+	const fb = t.by_class?.frontrun_bait ?? 0;
+	document.getElementById('kpi-funded-sub').textContent = fb > 0 ? `${fb} pay the solver` : 'holding a non-zero balance';
+}
+
+function renderClassChart(d) {
+	const by = d.totals?.by_class ?? {};
+	const order = ['locked_no_payout', 'frontrun_bait', 'owner_only_payout', 'claimable', 'indeterminate', 'unfunded'];
+	const present = order.filter(k => (by[k] ?? 0) > 0);
+	const labels = present.map(k => CLASS_LABELS[k]);
+	const data = present.map(k => by[k]);
+	const colours = present.map(k => CLASS_COLOURS[k]);
+	const cfg = {
+		type: 'bar',
+		data: { labels, datasets: [{ label: 'Contracts', data, backgroundColor: colours, borderRadius: 3 }] },
+		options: {
+			indexAxis: 'y',
+			responsive: true, maintainAspectRatio: false,
+			plugins: { legend: { display: false } },
+			scales: { x: { beginAtZero: true, ticks: { precision: 0 } }, y: { grid: { display: false } } }
+		}
+	};
+	if (chartClass) { chartClass.data = cfg.data; chartClass.update(); } else chartClass = new Chart(document.getElementById('chart-class'), cfg);
+}
+
+function renderEthChart(d) {
+	const t = d.totals ?? {};
+	const labels = ['Locked forever', 'Front-run risk', 'Claimable'];
+	const data = [t.eth_locked_no_payout ?? 0, t.eth_at_frontrun_risk ?? 0, t.eth_claimable ?? 0];
+	const cfg = {
+		type: 'doughnut',
+		data: { labels, datasets: [{ data, backgroundColor: ['#8b949e', '#d29922', '#3fb950'], borderColor: '#161b22', borderWidth: 2 }] },
+		options: {
+			responsive: true, maintainAspectRatio: false,
+			plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } }, tooltip: { callbacks: { label: ctx => `${ctx.label}: ${fmtEth(ctx.parsed)}` } } }
+		}
+	};
+	if (chartEth) { chartEth.data = cfg.data; chartEth.update(); } else chartEth = new Chart(document.getElementById('chart-eth'), cfg);
+}
+
+function renderEntries(d) {
+	const rows = d.top ?? [];
+	const tbody = document.getElementById('entries-rows');
+	if (!rows.length) { tbody.innerHTML = '<tr><td colspan="6" style="color:var(--muted);text-align:center;padding:1em">no contracts in the watchlist yet</td></tr>'; return; }
+	tbody.innerHTML = rows.map(e => {
+		const cls = e.classification || 'indeterminate';
+		const action = cls === 'frontrun_bait'
+			? `<a href="${RELAY_URL}">Claim privately →</a>`
+			: cls === 'locked_no_payout' ? '<span style="color:var(--muted)">walk away</span>'
+			: cls === 'claimable' ? '<span style="color:var(--good)">submit normally</span>'
+			: '—';
+		return `
+		<tr>
+			<td><a class="addr" href="${etherscanAddr(e.address)}" target="_blank" rel="noopener">${fmtAddr(e.address)}</a></td>
+			<td>${escapeHtml(e.label || '—')}</td>
+			<td><span class="badge ${cls}">${escapeHtml(cls)}</span></td>
+			<td class="num">${fmtEth(e.balance_eth)}</td>
+			<td>${e.frontrun_exposed ? '<span style="color:var(--warn)">yes</span>' : '<span style="color:var(--muted)">no</span>'}</td>
+			<td>${action}</td>
+		</tr>`;
+	}).join('');
+}
+
+async function refreshPaywall() {
+	try {
+		const r = await fetch(`${API_BASE}/v1/paywall`, { headers: { accept: 'application/json' } });
+		if (!r.ok) return;
+		const p = await r.json();
+		if (!p || p.enabled === false) return;
+		const route = (p.routes || []).find(x => x.endpoint && x.endpoint.includes('/v1/premium/puzzle-risk'));
+		const price = route?.price || p.routes?.[0]?.price || '$0.05';
+		document.getElementById('cta-price').textContent = `${price} / call`;
+		const net = (p.network || 'eip155:8453').replace('eip155:8453', 'Base mainnet');
+		document.getElementById('cta-network').textContent = `USDC on ${net} · no account, no API key`;
+	} catch { /* leave defaults */ }
+}
+
+async function refresh() {
+	setStatus('loading', 'refreshing…');
+	try {
+		const r = await fetch(`${API_BASE}/v1/puzzle-risk/summary`, { headers: { accept: 'application/json' } });
+		if (!r.ok) throw new Error(`HTTP ${r.status}`);
+		const d = await r.json();
+		if (d.present === false) {
+			showError('No puzzle-risk snapshot published yet. The producer (scripts/puzzle-risk-scan.js) has not run on this host.');
+		} else {
+			clearError();
+		}
+		renderKpis(d);
+		renderClassChart(d);
+		renderEthChart(d);
+		renderEntries(d);
+		renderFreshness(d);
+		const ts = new Date(d.as_of_ms || Date.now());
+		setStatus('', `updated ${ts.toLocaleTimeString()}`);
+	} catch (e) {
+		setStatus('error', `error: ${e.message}`);
+		showError(`Could not load the feed: ${e.message}. Retrying in 60s.`);
+		clearStale();
+	}
+}
+
+refresh();
+refreshPaywall();
+setInterval(refresh, REFRESH_MS);
+</script>
+</body>
+</html>

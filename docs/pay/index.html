@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seneschal Pay — Monero / Zcash checkout</title>
+<meta name="description" content="Non-custodial Monero and Zcash checkout. Pay the merchant's own wallet directly; Seneschal only watches for the payment with a view key.">
+<meta name="robots" content="noindex">
+<style>
+:root {
+	--bg: #fff; --ink: #111; --muted: #666; --brand: #1462b3; --brand-deep: #0d3a6d;
+	--accent: #9d6cff; --good: #1a7a3a; --warn: #b35900; --danger: #b3261e;
+	--card: #f7f8fa; --card-border: #e2e5ea; --code-bg: #f0f1f4;
+}
+html[data-theme="dark"] {
+	--bg: #0a0f0a; --ink: #6fdc87; --muted: #4f9265; --brand: #93f0a8; --brand-deep: #1f7a3c;
+	--accent: #c08bff; --good: #6fdc87; --warn: #e0a44e; --danger: #ff7b72;
+	--card: #0c120c; --card-border: #1d2b1d; --code-bg: #11180f;
+	--amber: #edc67f; --amber-dim: #c09a5c;
+}
+* { box-sizing: border-box }
+body {
+	font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+	max-width: 34em; margin: 1.2em auto; padding: 0 1em;
+	color: var(--ink); background: var(--bg);
+}
+header { display: flex; align-items: baseline; justify-content: space-between; gap: .6em; margin-bottom: .9em }
+h1 { font-size: 1.15em; margin: 0 }
+h1 a { color: inherit; text-decoration: none }
+html[data-theme="dark"] h1 { color: var(--amber) }
+.theme-btn { background: none; border: 1px solid var(--card-border); color: var(--muted); border-radius: 6px; padding: .15em .55em; cursor: pointer; font-size: .85em }
+.card { background: var(--card); border: 1px solid var(--card-border); border-radius: 10px; padding: 1em 1.1em; margin: .8em 0 }
+.desc { font-size: 1.02em; margin: 0 0 .2em }
+html[data-theme="dark"] .desc { color: var(--amber) }
+.orderid { color: var(--muted); font-size: .85em; margin: 0 }
+.amount { font-size: 1.7em; font-weight: 700; margin: .35em 0 .05em; letter-spacing: .01em }
+.usd { color: var(--muted); font-size: .95em }
+.statusline { display: flex; align-items: center; gap: .55em; margin: .7em 0 .2em; font-weight: 600 }
+.dot { width: .65em; height: .65em; border-radius: 50%; background: var(--warn); flex: none }
+.dot.pending { background: var(--warn); animation: pulse 1.6s infinite }
+.dot.confirming { background: var(--brand); animation: pulse 1.2s infinite }
+.dot.paid { background: var(--good); animation: none }
+.dot.bad { background: var(--danger); animation: none }
+@keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
+.substatus { color: var(--muted); font-size: .88em; margin: 0 0 .4em }
+#qrwrap { display: flex; justify-content: center; margin: .9em 0 }
+#qr { background: #fff; padding: 12px; border-radius: 10px; line-height: 0 }
+#qr img { image-rendering: pixelated }
+.field { margin: .65em 0 }
+.field label { display: block; font-size: .78em; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: .2em }
+.copyrow { display: flex; gap: .45em; align-items: stretch }
+.copyrow code {
+	flex: 1 1 auto; background: var(--code-bg); border: 1px solid var(--card-border); border-radius: 7px;
+	padding: .45em .6em; font-size: .82em; word-break: break-all; overflow-wrap: anywhere;
+}
+html[data-theme="dark"] .copyrow code { color: var(--amber) }
+.copybtn { flex: none; border: 1px solid var(--card-border); background: var(--bg); color: var(--ink); border-radius: 7px; padding: 0 .8em; cursor: pointer; font-size: .85em }
+.copybtn:active { transform: scale(.97) }
+.btn {
+	display: inline-block; text-align: center; width: 100%; margin-top: .5em;
+	background: var(--brand-deep); color: #fff; border: none; border-radius: 8px;
+	padding: .65em 1em; font-size: 1em; cursor: pointer; text-decoration: none;
+}
+html[data-theme="dark"] .btn { background: var(--brand-deep); color: #eaffe9 }
+.warnbox { border-left: 3px solid var(--warn); padding: .4em .7em; font-size: .87em; color: var(--muted); margin: .8em 0 }
+html[data-theme="dark"] .warnbox { color: var(--amber-dim) }
+.countdown { font-variant-numeric: tabular-nums }
+.done { text-align: center; padding: 1.2em 0 }
+.done .tick { font-size: 3em; line-height: 1 }
+footer { margin: 1.6em 0 .6em; font-size: .8em; color: var(--muted); text-align: center }
+footer a { color: var(--muted) }
+html[data-theme="dark"] footer, html[data-theme="dark"] footer a { color: var(--amber-dim) }
+.hidden { display: none !important }
+#explain { font-size: .92em }
+#explain a { color: var(--brand) }
+noscript { display: block; margin: 1em 0; color: var(--danger) }
+</style>
+<script>
+/* Theme: ?theme= wins, then the shared sen-theme key, then OS preference. */
+(function () {
+	try {
+		var d = document.documentElement, ls = window.localStorage;
+		var q = new URLSearchParams(location.search).get('theme');
+		var theme = (q === 'dark' || q === 'light') ? q : ls.getItem('sen-theme');
+		if (theme !== 'dark' && theme !== 'light') {
+			theme = (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+		}
+		d.setAttribute('data-theme', theme);
+		if (q === 'dark' || q === 'light') ls.setItem('sen-theme', q);
+	} catch (e) {}
+})();
+</script>
+</head>
+<body>
+<header>
+	<h1><a href="https://seneschal.space/">Seneschal</a> Pay</h1>
+	<button class="theme-btn" id="themeBtn" type="button" aria-label="Toggle dark mode">◐</button>
+</header>
+<noscript>This payment page needs JavaScript to show the live payment status.</noscript>
+
+<div id="explain" class="card hidden">
+	<p><strong>No invoice loaded.</strong> A payment link looks like <code>seneschal.space/pay/#&lt;invoice-id&gt;</code> — ask the merchant to send you one.</p>
+	<p>Merchants: this is the hosted pay page for <a href="https://seneschal.space/#checkout">Seneschal Checkout</a> — accept Monero or Zcash straight into your own wallet, non-custodial, flat 2¢ per sale. <a href="https://api.seneschal.space/v1/checkout">API details</a>.</p>
+</div>
+
+<div id="invoice" class="card hidden">
+	<p class="desc" id="desc"></p>
+	<p class="orderid hidden" id="orderid"></p>
+	<div class="amount"><span id="amount"></span> <span id="coin"></span></div>
+	<div class="usd" id="usd"></div>
+
+	<div class="statusline"><span class="dot pending" id="dot"></span><span id="statusText">Loading…</span></div>
+	<p class="substatus" id="substatus"></p>
+
+	<div id="paybits">
+		<div id="qrwrap"><div id="qr"></div></div>
+
+		<div class="field">
+			<label for="addr">Pay to address</label>
+			<div class="copyrow"><code id="addr"></code><button class="copybtn" data-copy="addr" type="button">Copy</button></div>
+		</div>
+		<div class="field">
+			<label for="exact">Exact amount <span id="tagnote"></span></label>
+			<div class="copyrow"><code id="exact"></code><button class="copybtn" data-copy="exact" type="button">Copy</button></div>
+		</div>
+		<div class="field hidden" id="memofield">
+			<label for="memo">Memo (required — include it or the payment cannot be matched)</label>
+			<div class="copyrow"><code id="memo"></code><button class="copybtn" data-copy="memo" type="button">Copy</button></div>
+		</div>
+
+		<a class="btn" id="walletBtn" href="#">Open in wallet</a>
+		<p class="warnbox" id="warn"></p>
+	</div>
+
+	<div id="donebox" class="done hidden">
+		<div class="tick" id="doneTick">✔</div>
+		<p id="doneText"></p>
+		<p id="doneLink" class="hidden"><a class="btn" id="successBtn" href="#">Continue</a></p>
+	</div>
+</div>
+
+<footer>
+	Non-custodial: this invoice pays the merchant's own wallet directly.
+	Seneschal only <em>watches</em> for the payment using a view key — it cannot touch funds.
+	<a href="https://seneschal.space/">seneschal.space</a>
+</footer>
+
+<script src="qrcode.js"></script>
+<script>
+(function () {
+	'use strict';
+	var API_BASE = 'https://api.seneschal.space';
+	var POLL_MS = 5000;
+	var UUID_RE = /^[0-9a-fA-F-]{36}$/;
+
+	var els = {};
+	['explain', 'invoice', 'desc', 'orderid', 'amount', 'coin', 'usd', 'dot', 'statusText', 'substatus',
+	 'paybits', 'qr', 'addr', 'exact', 'memofield', 'memo', 'tagnote', 'walletBtn', 'warn',
+	 'donebox', 'doneTick', 'doneText', 'doneLink', 'successBtn', 'themeBtn'].forEach(function (id) {
+		els[id] = document.getElementById(id);
+	});
+
+	els.themeBtn.addEventListener('click', function () {
+		var d = document.documentElement;
+		var next = d.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+		d.setAttribute('data-theme', next);
+		try { localStorage.setItem('sen-theme', next); } catch (e) {}
+	});
+
+	document.addEventListener('click', function (ev) {
+		var btn = ev.target.closest('.copybtn');
+		if (!btn) return;
+		var src = document.getElementById(btn.getAttribute('data-copy'));
+		if (!src) return;
+		navigator.clipboard.writeText(src.textContent).then(function () {
+			var was = btn.textContent;
+			btn.textContent = 'Copied';
+			setTimeout(function () { btn.textContent = was; }, 1200);
+		});
+	});
+
+	// The invoice id is read once at load; if the fragment changes (user
+	// pastes a new payment link over an old tab) a reload is the simplest
+	// way to reset all state.
+	window.addEventListener('hashchange', function () { location.reload(); });
+
+	var invoiceId = (location.hash || '').replace(/^#/, '').trim();
+	if (!UUID_RE.test(invoiceId)) {
+		els.explain.classList.remove('hidden');
+		return;
+	}
+	els.invoice.classList.remove('hidden');
+
+	var drawnQr = false;
+	var redirected = false;
+
+	function drawQr(text) {
+		if (drawnQr) return;
+		try {
+			var qr = qrcode(0, 'M');
+			qr.addData(text);
+			qr.make();
+			els.qr.innerHTML = qr.createImgTag(4, 0);
+			drawnQr = true;
+		} catch (e) {
+			els.qr.textContent = '';
+		}
+	}
+
+	function fmtRemaining(expiresAt) {
+		var ms = new Date(expiresAt).getTime() - Date.now();
+		if (ms <= 0) return 'expired';
+		var m = Math.floor(ms / 60000), s = Math.floor((ms % 60000) / 1000);
+		return m + 'm ' + (s < 10 ? '0' : '') + s + 's';
+	}
+
+	var lastInv = null;
+
+	function render(inv) {
+		lastInv = inv;
+		els.desc.textContent = inv.description || 'Payment request';
+		if (inv.orderId) {
+			els.orderid.textContent = 'Order: ' + inv.orderId;
+			els.orderid.classList.remove('hidden');
+		}
+		els.amount.textContent = inv.amount.display;
+		els.coin.textContent = inv.amount.coin;
+		els.usd.textContent = '≈ ' + inv.usd.display + ' at a locked rate of $' + inv.rate.usdPerCoin.toLocaleString() + '/' + inv.amount.coin;
+		els.addr.textContent = inv.payTo;
+		els.exact.textContent = inv.amount.display;
+		els.walletBtn.href = inv.uri;
+
+		if (inv.chain === 'monero') {
+			els.tagnote.textContent = '— send EXACTLY this (the final digits are the invoice tag)';
+			els.memofield.classList.add('hidden');
+			els.warn.textContent = 'Send one payment for the exact amount shown. A different amount cannot be matched to this invoice.';
+		}
+		else {
+			els.memofield.classList.remove('hidden');
+			els.memo.textContent = inv.memo || '';
+			els.tagnote.textContent = '';
+			els.warn.textContent = 'Include the memo with your payment — a shielded payment without it cannot be matched to this invoice.';
+		}
+		drawQr(inv.uri);
+
+		var dotClass = 'pending', text = '', sub = '';
+		if (inv.status === 'pending') {
+			dotClass = 'pending';
+			text = 'Waiting for payment';
+			sub = 'Rate locked for ' + fmtRemaining(inv.expiresAt) + ' more. Detection runs about once a minute.';
+		}
+		else if (inv.status === 'confirming') {
+			dotClass = 'confirming';
+			text = 'Payment detected — confirming';
+			sub = inv.confirmations.seen + ' of ' + inv.confirmations.required + ' confirmations' + (inv.seenTxHash ? ' · tx ' + inv.seenTxHash.slice(0, 12) + '…' : '');
+		}
+		else if (inv.status === 'paid') {
+			dotClass = 'paid';
+			text = 'Paid — thank you';
+			finish('✔', 'Payment confirmed' + (inv.paidAt ? ' at ' + new Date(inv.paidAt).toLocaleString() : '') + '.', inv.successUrl, true);
+		}
+		else if (inv.status === 'underpaid') {
+			dotClass = 'bad';
+			text = 'Underpaid';
+			finish('!', 'The payment received was less than the amount requested. Contact the merchant to settle the difference.', null, false);
+		}
+		else if (inv.status === 'expired') {
+			dotClass = 'bad';
+			text = 'Invoice expired';
+			finish('✕', 'This invoice expired before a payment was detected. Ask the merchant for a fresh payment link. If you already paid, the merchant can still see the funds in their wallet.', null, false);
+		}
+		else if (inv.status === 'cancelled') {
+			dotClass = 'bad';
+			text = 'Invoice cancelled';
+			finish('✕', 'The merchant cancelled this invoice.', null, false);
+		}
+		els.dot.className = 'dot ' + dotClass;
+		els.statusText.textContent = text;
+		els.substatus.textContent = sub;
+	}
+
+	function finish(tick, message, successUrl, isGood) {
+		els.paybits.classList.add('hidden');
+		els.donebox.classList.remove('hidden');
+		els.doneTick.textContent = tick;
+		els.doneTick.style.color = isGood ? 'var(--good)' : 'var(--danger)';
+		els.doneText.textContent = message;
+		if (successUrl) {
+			els.doneLink.classList.remove('hidden');
+			els.successBtn.href = successUrl;
+			if (!redirected) {
+				redirected = true;
+				setTimeout(function () { location.href = successUrl; }, 4000);
+			}
+		}
+	}
+
+	var terminal = { paid: 1, underpaid: 1, expired: 1, cancelled: 1 };
+
+	function poll() {
+		fetch(API_BASE + '/v1/checkout/invoices/' + invoiceId)
+			.then(function (r) {
+				if (r.status === 404) throw new Error('not_found');
+				if (!r.ok) throw new Error('http ' + r.status);
+				return r.json();
+			})
+			.then(function (inv) {
+				render(inv);
+				if (!terminal[inv.status]) setTimeout(poll, POLL_MS);
+			})
+			.catch(function (err) {
+				if (String(err.message) === 'not_found') {
+					els.statusText.textContent = 'Invoice not found';
+					els.substatus.textContent = 'Check the link, or ask the merchant for a fresh one.';
+					els.dot.className = 'dot bad';
+					els.paybits.classList.add('hidden');
+					return;
+				}
+				els.substatus.textContent = 'Connection hiccup — retrying…';
+				setTimeout(poll, POLL_MS * 2);
+			});
+	}
+
+	// Keep the countdown fresh between polls.
+	setInterval(function () {
+		if (lastInv && lastInv.status === 'pending') {
+			els.substatus.textContent = 'Rate locked for ' + fmtRemaining(lastInv.expiresAt) + ' more. Detection runs about once a minute.';
+		}
+	}, 1000);
+
+	poll();
+})();
+</script>
+</body>
+</html>

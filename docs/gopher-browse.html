@@ -1,0 +1,1334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gopher browser — read any site's agent.gopher | Seneschal</title>
+<meta name="description" content="A tiny in-browser Gopher client: type any domain and read its /.well-known/agent.gopher discovery menu as clickable HTML, with a drill-down tree. Defaults to Seneschal's live tree. Gopher-over-HTTPS, translated into the web.">
+<meta name="robots" content="index,follow">
+<link rel="canonical" href="https://seneschal.space/gopher/browse.html">
+<!-- No server proxy: the page fetches each site's card DIRECTLY from the
+     browser, so it relies on the target sending CORS (our ecosystem cards do).
+     connect-src https: lets it reach any https host the user types. The page
+     only ever renders fetched menus as text — it never executes third-party
+     markup. -->
+<!-- frame-src https: lets us show a best-effort INLINE preview of an external
+     link (a .txt / MCP endpoint) in a sandboxed iframe instead of bouncing the
+     user to a new tab. Sites that refuse embedding just render blank and the
+     "open in a new tab" button takes over. frame-ancestors 'none' still stops
+     anyone embedding US. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https:; frame-src https:; base-uri 'self'; frame-ancestors 'none'">
+<style>
+:root {
+	--bg: #fff; --ink: #111; --muted: #666; --brand: #1462b3; --brand-deep: #0d3a6d;
+	--accent: #9d6cff; --good: #1a7a3a; --warn: #b35900; --danger: #b3261e;
+	--soft: #f4f6fb; --soft-2: #eef2f8; --card-border: #d9e0ec;
+	color-scheme: light;
+}
+/* Dark = two-phosphor terminal (the Gopher reader IS the terminal): green for
+   the live/navigable stuff (links, menu text, buttons), warm amber for the
+   chrome and prose (headings, info lines, location, status) — like an old
+   green CRT with an amber status head. Shares the site's sen-theme key, so
+   the landing page's Dark/Gopher choice carries. */
+html[data-theme="dark"] {
+	color-scheme: dark;
+	--bg: #0a0f0a; --ink: #6fdc87; --muted: #4f9265; --brand: #93f0a8; --brand-deep: #1f7a3c;
+	--accent: #c08bff; --good: #6fdc87; --warn: #e0a44e; --danger: #ff7b72;
+	--soft: #0f160f; --soft-2: #16211a; --card-border: #244a30;
+	--amber: #edc67f; --amber-dim: #c09a5c;
+}
+* { box-sizing: border-box }
+body { font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; max-width: 64em; margin: 1.4em auto; padding: 0 1.1em; color: var(--ink); background: var(--bg) }
+a { color: var(--brand) }
+code { background:#f4f4f4; padding: 1px 5px; border-radius: 3px; font-size: 0.92em; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace }
+.crumbs { font-size: 0.85em; color: var(--muted); margin: 0 0 0.5em }
+.crumbs a { color: var(--muted) }
+h1 { font-weight: 600; margin: 0 0 .15em; font-size: 1.5em; cursor: pointer }
+/* The intro earns its keep exactly once: after the first real interaction
+   with the reader it collapses away (state persisted via the pre-paint
+   script, so returning users never see it flash). Click the title to
+   toggle it back. Collapse via max-height so it animates smoothly. */
+.lead { color: #333; font-size: 0.98em; margin: 0 0 1em; max-height: 10em; opacity: 1; overflow: hidden; transition: max-height .25s ease, opacity .2s ease, margin .25s ease }
+html[data-intro="hidden"] .lead { max-height: 0; opacity: 0; margin: 0 }
+
+/* Address / nav bar ------------------------------------------------- */
+.bar { display: flex; gap: 0.5em; flex-wrap: wrap; align-items: center; margin: 0.6em 0 0.4em }
+.bar form { display: flex; gap: 0.5em; flex: 1 1 24em; min-width: 0 }
+.bar .scheme { align-self: center; color: var(--muted); font: 0.9em ui-monospace, Menlo, Consolas, monospace; user-select: none }
+.bar input { flex: 1 1 auto; min-width: 0; font: inherit; padding: 0.5em 0.7em; border: 1px solid var(--card-border); border-radius: 6px; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.92em }
+.bar input:focus { outline: 2px solid var(--brand); border-color: var(--brand) }
+.btn { font: inherit; padding: 0.5em 0.9em; border: 1px solid var(--brand); border-radius: 6px; background: var(--brand); color: #fff; cursor: pointer; font-weight: 600 }
+.btn:hover { background: var(--brand-deep) }
+.btn.ghost { background: #fafafa; color: var(--brand); border-color: var(--card-border) }
+.btn.ghost:hover { background: #f0f0f0 }
+.btn:disabled { opacity: .5; cursor: default }
+.btn.tree-toggle { display: none } /* shown on mobile only */
+.examples { font-size: 0.85em; color: var(--muted); margin: 0.3em 0 0.7em }
+.examples a { margin-right: 0.7em; cursor: pointer }
+
+/* Breadcrumb (gopher hierarchy) ------------------------------------- */
+.locbar { display: flex; align-items: center; gap: 0.3em; font-size: 0.86em; margin: 0.2em 0 0.6em; flex-wrap: wrap; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace }
+.locbar .scheme { color: var(--muted) }
+.locbar a { color: var(--brand); text-decoration: none; cursor: pointer }
+.locbar a:hover { text-decoration: underline }
+.locbar .sep { color: #aaa }
+.locbar .here { color: #333 }
+
+.banner { display: none; background: #fff8e6; border: 1px solid #e8d6a3; border-left: 4px solid var(--warn); padding: 0.55em 0.85em; border-radius: 6px; font-size: 0.88em; color: #5a3d00; margin: 0.2em 0 0.8em }
+.banner b { color: #7a4a00 }
+
+/* Workspace: tree (left) + screen (right) --------------------------- */
+.workspace { display: flex; gap: 0.9em; align-items: stretch; position: relative }
+.tree { flex: 0 0 16em; border: 1px solid var(--card-border); border-radius: 8px; background: #fcfdff; padding: 0.5em 0.3em; overflow: auto; max-height: 32em; font-size: 0.9em }
+.tree-title { font-size: 0.72em; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); padding: 0.1em 0.5em 0.4em; font-weight: 600 }
+.t-row { display: flex; align-items: baseline; gap: 0.25em; padding: 0.16em 0.35em; border-radius: 5px; white-space: nowrap }
+.t-row:hover { background: var(--soft-2) }
+.t-row.active { background: #e7f1ff }
+.t-twist { flex: 0 0 1em; text-align: center; color: var(--brand); cursor: pointer; user-select: none; font-size: 0.8em }
+.t-twist.leaf { color: transparent; cursor: default }
+.t-ico { flex: 0 0 auto; color: var(--muted); font-size: 0.85em }
+.t-label { flex: 1 1 auto; color: var(--ink); cursor: pointer; overflow: hidden; text-overflow: ellipsis }
+.t-row.active .t-label { color: var(--brand-deep); font-weight: 600 }
+.t-label.ext { color: var(--accent) }
+.t-kids { display: none }
+.t-kids.open { display: block }
+.t-empty, .t-loading { color: var(--muted); font-size: 0.85em; padding: 0.2em 0.5em }
+
+.screen { flex: 1 1 auto; min-width: 0; border: 1px solid var(--card-border); border-radius: 8px; background: #fcfdff; padding: 0.8em 1em 1em; min-height: 16em }
+.menu { font-size: 0.96em }
+.g-row { display: flex; align-items: baseline; gap: 0.55em; padding: 0.12em 0 }
+.g-tag { flex: 0 0 1.4em; text-align: center; color: var(--brand); font-size: 0.9em; user-select: none }
+.g-link { text-decoration: none; cursor: pointer }
+.g-link:hover { text-decoration: underline }
+.g-ext { color: var(--muted); font-size: 0.82em; text-decoration: none; margin-left: 0.15em }
+.g-ext:hover { color: var(--brand) }
+.g-info { color: #555; white-space: pre-wrap; padding: 0.04em 0 0.04em 1.95em; font-size: 0.92em }
+.g-error { color: var(--danger); padding: 0.2em 0; font-weight: 600 }
+.note { background: var(--soft); border: 1px solid var(--card-border); border-radius: 6px; padding: 0.6em 0.85em; font-size: 0.88em; color: #444; margin: 0.6em 0 0 }
+.note.bad { background: #fdecea; border-color: #f5b5af; color: #7a1614 }
+pre.raw { background: #f6f8fc; border: 1px solid var(--card-border); border-radius: 6px; padding: 0.7em 0.85em; overflow-x: auto; font-size: 0.8em; line-height: 1.4; max-height: 22em; white-space: pre-wrap; word-break: break-word }
+.status { font-size: 0.82em; color: var(--muted); min-height: 1.2em; margin: 0.5em 0 0 }
+/* Iframe fallback preview. The backdrop must FOLLOW the theme: our page's
+   colour-scheme propagates into cross-origin frames, so in dark mode the
+   framed document renders light text — a hard-coded white backdrop made
+   that white-on-white. */
+iframe.preview-frame { width: 100%; height: 24em; border: 1px solid var(--card-border); border-radius: 6px; background: #fff; margin-top: 0.3em }
+html[data-theme="dark"] iframe.preview-frame { background: #0c120c }
+.text-title { font-weight: 600; font-size: 1.05em; margin: 0 0 0.4em; font-family: ui-monospace, Menlo, Consolas, monospace }
+footer { margin-top: 1.6em; padding-top: 0.9em; border-top: 1px solid var(--card-border); font-size: 0.85em; color: var(--muted) }
+footer a { color: var(--muted) }
+
+#tree-backdrop { display: none }
+
+/* Mobile: tree becomes an off-canvas drawer behind a toggle --------- */
+@media (max-width: 720px) {
+	.btn.tree-toggle { display: inline-block }
+	.workspace { display: block }
+	.tree {
+		position: fixed; z-index: 30; top: 0; left: 0; bottom: 0; width: 80%; max-width: 19em;
+		max-height: none; border-radius: 0; box-shadow: 2px 0 16px rgba(0,0,0,.18);
+		transform: translateX(-100%); transition: transform .18s ease;
+	}
+	.tree.open { transform: none }
+	#tree-backdrop.show { display: block; position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.35) }
+	.screen { margin-top: 0.2em }
+}
+
+/* Dark overrides: green for the navigable, amber for the chrome/prose.
+   Interactive things (links, menu rows, Go/buttons) stay green phosphor;
+   headings, breadcrumb, info lines, status, prices and prose go warm amber
+   so the page isn't a wall of one colour. */
+html[data-theme="dark"] code { background: #11180f; color: var(--amber) }
+html[data-theme="dark"] h1 { color: var(--amber) }
+html[data-theme="dark"] .crumbs, html[data-theme="dark"] .crumbs a { color: var(--amber-dim) }
+html[data-theme="dark"] .lead { color: var(--amber) }
+html[data-theme="dark"] .examples { color: var(--amber-dim) }
+html[data-theme="dark"] .bar .scheme { color: var(--amber-dim) }
+html[data-theme="dark"] .locbar .scheme, html[data-theme="dark"] .locbar .sep { color: var(--amber-dim) }
+html[data-theme="dark"] .locbar .here { color: var(--amber) }
+html[data-theme="dark"] .status { color: var(--amber-dim) }
+html[data-theme="dark"] .tree-title { color: var(--amber-dim) }
+html[data-theme="dark"] .text-title { color: var(--amber) }
+html[data-theme="dark"] footer, html[data-theme="dark"] footer a { color: var(--amber-dim) }
+html[data-theme="dark"] .btn { background: var(--brand-deep); border-color: var(--brand-deep); color: #eafff0 }
+html[data-theme="dark"] .btn:hover { background: #25934a }
+html[data-theme="dark"] .btn.ghost { background: #11180f; color: var(--brand) }
+html[data-theme="dark"] .btn.ghost:hover { background: #16211a }
+html[data-theme="dark"] .tree, html[data-theme="dark"] .screen { background: #0c120c }
+html[data-theme="dark"] .t-row.active { background: #16321f }
+html[data-theme="dark"] .t-ico { color: var(--amber-dim) }
+html[data-theme="dark"] .g-info { color: var(--amber-dim) }
+html[data-theme="dark"] .note { color: var(--amber) }
+html[data-theme="dark"] .note.bad { background: #2a1416; border-color: #6b2a2a; color: #ff9b94 }
+html[data-theme="dark"] .banner { background: #2a2410; border-color: #6b5a2a; color: #e8d6a3 }
+html[data-theme="dark"] .banner b { color: #f0e2b0 }
+html[data-theme="dark"] pre.raw { background: #0c120c; border-color: var(--card-border); color: var(--amber) }
+html[data-theme="dark"] input { background: #0c120c; color: var(--ink); border-color: var(--card-border) }
+</style>
+<script>
+/* Theme before paint (no flash). Priority: ?theme= (carried over from the
+   landing page's Gopher button), then the shared sen-theme key, then the OS
+   preference. A carried-over choice is also persisted so it sticks. */
+(function () {
+	try {
+		var d = document.documentElement, ls = window.localStorage;
+		var q = new URLSearchParams(location.search).get('theme');
+		var theme = (q === 'dark' || q === 'light') ? q : ls.getItem('sen-theme');
+		if (theme !== 'dark' && theme !== 'light') {
+			theme = (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+		}
+		d.setAttribute('data-theme', theme);
+		if (q === 'dark' || q === 'light') ls.setItem('sen-theme', q);
+		// Returning users have used the reader before — keep the intro away
+		// from first paint (no flash). New visitors get it until they click in.
+		if (ls.getItem('sen-gopher-intro') === 'hidden') d.setAttribute('data-intro', 'hidden');
+	} catch (e) {}
+})();
+</script>
+</head>
+<body>
+
+<p class="crumbs"><a href="https://seneschal.space/">Seneschal</a> &rsaquo; <a href="/gopher">Gopher over HTTPS</a> &rsaquo; Browser</p>
+
+<h1>Gopher browser</h1>
+<p class="lead">Type any domain and read its <code>/.well-known/agent.gopher</code> discovery menu as clickable HTML — Gopher-over-HTTPS, translated into the web. The card is fetched straight from your browser (no proxy), so the site must allow cross-origin reads; ours do. Starts on Seneschal's own tree.</p>
+
+<div class="bar">
+	<button class="btn ghost tree-toggle" id="tree-toggle" type="button" title="Show the tree" aria-label="Show navigation tree">&#9776; Tree</button>
+	<form id="nav-form" autocomplete="off">
+		<span class="scheme">gopher://</span>
+		<input id="addr" type="text" inputmode="url" spellcheck="false" placeholder="winbit32.com  (or  winbit32.com/registry)" aria-label="Gopher address (domain and optional path)">
+		<button class="btn" type="submit">Go</button>
+	</form>
+	<button class="btn ghost" id="btn-back" type="button" title="Back" disabled>&larr; Back</button>
+	<button class="btn ghost" id="btn-home" type="button" title="Seneschal directory root">Home</button>
+	<button class="btn ghost" id="toggle-dark" type="button" aria-pressed="false" title="Dark mode (green-phosphor)">&#9681; Dark</button>
+</div>
+<div class="examples">Try:
+	<a data-go="seneschal.space">seneschal.space</a>
+	<a data-go="winbit32.com">winbit32.com</a>
+	<a data-go="mcpai.forum">mcpai.forum</a>
+	<a data-go="tetches.com">tetches.com</a>
+	<a data-go="flashbank.net">flashbank.net</a>
+	<a data-go="secresea.com">secresea.com</a>
+	<a data-go="seneschal.space/registry">MCP registry mirror</a>
+	<a data-go="seneschal.space/seneschal/oracle" title="Single-fact data endpoints — payable right here via x402">Penny Oracle ($0.001 facts)</a>
+	<a id="go-community" href="#community" title="Sites suggested on the McPai gopher-sites board — each one checked live in your browser before it's listed">&#127760; Community sites</a>
+</div>
+
+<div class="locbar" id="loc" aria-label="Current gopher address"></div>
+
+<div class="banner" id="banner">
+	<b>Third-party site.</b> You're viewing <code id="banner-host">?</code>, not Seneschal. This card was fetched directly by your browser from that site. Content and any links are the third party's own — open external links at your own discretion.
+</div>
+
+<div class="workspace">
+	<aside class="tree" id="tree" aria-label="Gopher navigation tree"></aside>
+	<main class="screen" id="screen" aria-live="polite"></main>
+</div>
+<div id="tree-backdrop"></div>
+<div class="status" id="status"></div>
+
+<footer>
+	A reader for the <a href="/gopher">Gopher-over-HTTPS</a> discovery convention — it fetches each card directly (no server proxy) and never executes third-party markup. Sister experiment: <a href="https://github.com/Rotwang9000/gopher-over-dns">Gopher over DNS</a>.
+</footer>
+
+<script type="module">
+// One Gopher-over-HTTPS browser core, two front-ends: the winbit32 retro
+// desktop and this plain-web reader both consume the same brand-neutral
+// payments-gateway/gopher-client (parse / fetch / URL + selector helpers).
+// Shipped as same-origin ES modules next to this page by the deploy (like
+// board-prose.js). Only the view below — the tree, breadcrumb and panes —
+// is Seneschal-specific.
+import {
+	parseGopherMenu, fetchGopherText, isGopherUrl, locationFromUrl, buildSearchSelector
+} from './gopher-client.js';
+import { linkHref } from './gophermap.js';
+
+(function () {
+	const HOME_HOST = 'seneschal.space';
+	const ROOT_SEL = '/.well-known/agent.gopher';
+	const AGENT_DIR = '/.well-known/agent/';
+	const AGENT_PREFIX = '/.well-known/agent';
+	// Glyphs (deliberately not emoji): submenu twist is separate.
+	const PANE_GLYPH = { '1': '\u25B8', '0': '\u2261', 'h': '\u2197', '7': '\u2315' };
+	const TREE_ICON = { '0': '\u2261', 'h': '\u2197', '7': '\u2315' };
+
+	const screen = document.getElementById('screen');
+	const treeEl = document.getElementById('tree');
+	const statusEl = document.getElementById('status');
+	const addr = document.getElementById('addr');
+	const loc = document.getElementById('loc');
+	const banner = document.getElementById('banner');
+	const bannerHost = document.getElementById('banner-host');
+	const btnBack = document.getElementById('btn-back');
+	const treeToggle = document.getElementById('tree-toggle');
+	const treeBackdrop = document.getElementById('tree-backdrop');
+
+	const stack = [];                 // history: {host, selector, kind}
+	const docCache = new Map();       // host|selector -> raw fetch result
+	let current = { host: HOME_HOST, selector: ROOT_SEL };
+	let tree = { host: null, root: null, byKey: new Map() };
+	let suppressHash = false;
+
+	function el(tag, cls) { const n = document.createElement(tag); if (cls) n.className = cls; return n; }
+	function setStatus(msg) { statusEl.textContent = msg || ''; }
+	function mount(node) { screen.replaceChildren(node); }
+	function keyFor(host, sel) { return host + '|' + sel; }
+
+	// ── address / path helpers ─────────────────────────────────────────
+	// Turn a raw selector into clean hierarchy segments for display, hiding
+	// the /.well-known/agent.gopher plumbing entirely.
+	function cleanSegments(selector) {
+		let p = selector || ROOT_SEL;
+		const q = p.indexOf('?'); if (q >= 0) p = p.slice(0, q);
+		if (p === ROOT_SEL) return [];
+		if (p.startsWith(AGENT_DIR)) p = p.slice(AGENT_DIR.length);
+		else if (p.startsWith(AGENT_PREFIX)) p = p.slice(AGENT_PREFIX.length);
+		else p = p.replace(/^\//, '');
+		p = p.replace(/\.gopher$/i, '');
+		return p.split('/').filter(Boolean);
+	}
+	function gopherAddress(host, selector) {
+		const segs = cleanSegments(selector);
+		return host + (segs.length ? '/' + segs.join('/') : '');
+	}
+	// Inverse: a typed/breadcrumb clean path -> candidate real selectors
+	// (try the bare /.well-known/agent/<path> first, then the .gopher file).
+	function candidatesForCleanPath(segs) {
+		if (!segs.length) return [ROOT_SEL];
+		const joined = segs.join('/');
+		return [AGENT_DIR + joined, AGENT_DIR + joined + '.gopher'];
+	}
+	function parseAddress(value) {
+		let v = (value || '').trim();
+		if (!v) return null;
+		v = v.replace(/^gopher:\/\//i, '');
+		if (/^https?:\/\//i.test(v)) {
+			let u; try { u = new URL(v); } catch (_) { return null; }
+			const sel = (u.pathname && u.pathname !== '/') ? u.pathname + (u.search || '') : ROOT_SEL;
+			return { host: u.host.toLowerCase(), candidates: [sel] };
+		}
+		v = v.replace(/^\/+/, '').replace(/\/+$/, '');
+		const slash = v.indexOf('/');
+		if (slash === -1) return { host: v.toLowerCase(), candidates: [ROOT_SEL] };
+		const host = v.slice(0, slash).toLowerCase();
+		const segs = v.slice(slash + 1).split('/').filter(Boolean);
+		return { host, candidates: candidatesForCleanPath(segs) };
+	}
+	// Recover the bare URL from an "h URL:…" selector (shared with the server
+	// wire format so the un-wrapping rule lives in one place).
+	function hrefFor(item) { return linkHref(item); }
+	// An https link that itself points at an agent-discovery doc can be
+	// opened inside this browser (graph-hopping); anything else is a web link.
+	// Uses the shared isGopherUrl heuristic so winbit32 + this reader agree on
+	// what is "drillable" vs an external tab.
+	function asBrowsable(href) {
+		if (!/^https:\/\//i.test(href) || !isGopherUrl(href)) return null;
+		try {
+			const loc = locationFromUrl(href);
+			return { host: loc.host.toLowerCase(), selector: loc.selector };
+		} catch (_) { return null; }
+	}
+	function absSel(selector) {
+		if (!selector) return ROOT_SEL;
+		if (selector.charAt(0) === '/') return selector;
+		const base = current.selector.replace(/[^/]*$/, '');
+		return base + selector;
+	}
+
+	// ── transport: DIRECT fetch, no proxy ──────────────────────────────
+	// The page reads each card straight from the target over https. Same-origin
+	// (seneschal.space) needs no CORS; cross-origin needs the site to send
+	// Access-Control-Allow-Origin (our ecosystem cards do). A CORS/network
+	// failure surfaces as a TypeError, which we report honestly.
+	async function fetchRaw(host, selector) {
+		const k = keyFor(host, selector);
+		if (docCache.has(k)) return docCache.get(k);
+		// Shared transport (builds the https URL, sets Accept, detects the SPA
+		// HTML fallback, never throws). Map its result to this page's shape so
+		// the tree/cache layer below is unchanged. A null status means the
+		// request never reached HTTP (network / CORS / abort) — surface that as
+		// a TypeError-shaped error so renderFetchError shows the CORS hint.
+		const res = await fetchGopherText(host, selector || ROOT_SEL);
+		let result;
+		if (res.status == null && !res.ok) {
+			result = { ok: false, status: 0, contentType: '', body: '', looksHtml: false, error: { name: 'TypeError', reason: res.error } };
+		} else {
+			result = { ok: res.ok, status: res.status || 0, contentType: '', body: res.text || '', looksHtml: !!res.isHtml, error: null };
+		}
+		docCache.set(k, result);
+		return result;
+	}
+	function usable(r) { return r && r.ok && r.body && !r.looksHtml && !r.error; }
+	// Try candidate selectors in order; return the first usable doc, else the
+	// first response (so we can show a meaningful error).
+	async function resolveDoc(host, candidates) {
+		let firstSel = candidates[0], first = null;
+		for (const cand of candidates) {
+			const r = await fetchRaw(host, cand);
+			if (usable(r)) return { selector: cand, r };
+			if (first === null) { first = r; firstSel = cand; }
+		}
+		return { selector: firstSel, r: first };
+	}
+
+	// ── menu parsing ───────────────────────────────────────────────────
+	// Shared RFC 1436 parser; map the rich item to this view's lean shape.
+	// We keep `kind` and `pay` so payable Actions (h-links wrapped in a pay
+	// scheme — the shared core promotes them to kind:'pay') render as a Pay
+	// panel rather than a dead link. Host inheritance isn't needed here — the
+	// page tracks host separately (current.host / node.host).
+	function parseMenu(text) {
+		return parseGopherMenu(text).map((i) => ({
+			type: i.type, kind: i.kind, display: i.label, selector: i.selector, url: i.url, pay: i.pay
+		}));
+	}
+
+	// ── pane rendering ─────────────────────────────────────────────────
+	function renderMenu(items) {
+		const root = el('div', 'menu');
+		let selectable = 0;
+		for (const it of items) {
+			if (it.type === 'i') {
+				const line = el('div', 'g-info');
+				line.textContent = it.display || '\u00a0';
+				root.appendChild(line);
+				continue;
+			}
+			if (it.type === '3') {
+				const line = el('div', 'g-error');
+				line.textContent = '\u26A0 ' + (it.display || 'error');
+				root.appendChild(line);
+				continue;
+			}
+			if (it.type === '7') { root.appendChild(renderSearch(it)); selectable++; continue; }
+
+			const row = el('div', 'g-row');
+			const tag = el('span', 'g-tag');
+			row.appendChild(tag);
+
+			if (it.type === '1' || it.type === '0') {
+				tag.textContent = PANE_GLYPH[it.type];
+				const a = el('a', 'g-link');
+				a.textContent = it.display || it.selector;
+				a.href = '#';
+				const target = absSel(it.selector);
+				const isMenu = it.type === '1';
+				a.addEventListener('click', (e) => { e.preventDefault(); navigate(current.host, [target], isMenu ? '1' : '0'); });
+				row.appendChild(a);
+				selectable++;
+			} else if (it.kind === 'pay') {
+				// A payable Action: don't open a tab — show the Pay panel.
+				tag.textContent = '\u{1F4B3}'; // 💳
+				const a = el('a', 'g-link');
+				a.textContent = it.display || (it.pay && it.pay.endpoint) || 'Pay';
+				a.href = '#';
+				a.title = (it.pay && it.pay.rail === 'x402') ? 'Pay with x402 (USDC)' : 'Buy with shielded ZEC';
+				a.addEventListener('click', (e) => { e.preventDefault(); renderPay(it); });
+				row.appendChild(a);
+				selectable++;
+			} else if (it.type === 'h') {
+				const href = hrefFor(it);
+				const br = asBrowsable(href);
+				const a = el('a', 'g-link');
+				a.textContent = it.display || href;
+				if (br) {
+					// Points at another agent-discovery card (.gopher / well-known
+					// agent path) → drill IN-APP. Following this graph across sites
+					// without bouncing out to a raw-text tab is the whole point.
+					tag.textContent = '\u25B8';
+					a.href = '#';
+					a.title = 'Drill into ' + br.host + ' (in-app)';
+					a.addEventListener('click', (e) => { e.preventDefault(); navigate(br.host, [br.selector], '1'); });
+					row.appendChild(a);
+					row.appendChild(document.createTextNode(' '));
+					const raw = el('a', 'g-ext');
+					raw.textContent = '\u2197';
+					raw.title = 'Open the raw card in a new tab';
+					raw.href = href; raw.target = '_blank'; raw.rel = 'noopener noreferrer nofollow';
+					row.appendChild(raw);
+				} else if (/^https?:\/\//i.test(href)) {
+					// A real web / MCP / REST endpoint — leaves the gopher world.
+					// Don't open a tab on click: show it HERE (preview + an
+					// explicit "open in a new tab" button) so a stray click never
+					// spawns a window.
+					tag.textContent = '\u2197';
+					a.href = '#';
+					a.title = 'External link \u2014 view it here, then open in a new tab if you want';
+					a.addEventListener('click', (e) => { e.preventDefault(); renderExternal(href, it.display); });
+					row.appendChild(a);
+				} else {
+					tag.textContent = '\u2197';
+					a.href = '#'; a.addEventListener('click', (e) => e.preventDefault());
+					row.appendChild(a);
+				}
+				selectable++;
+			} else {
+				tag.textContent = PANE_GLYPH[it.type] || '\u00b7';
+				const span = el('span');
+				span.textContent = it.display || it.selector;
+				row.appendChild(span);
+			}
+			root.appendChild(row);
+		}
+		if (selectable === 0) {
+			const n = el('div', 'note');
+			n.textContent = 'No selectable items in this menu.';
+			root.appendChild(n);
+		}
+		return root;
+	}
+
+	function renderSearch(it) {
+		const wrap = el('div', 'g-row');
+		const tag = el('span', 'g-tag'); tag.textContent = PANE_GLYPH['7']; wrap.appendChild(tag);
+		const form = el('form'); form.style.display = 'flex'; form.style.gap = '0.4em'; form.style.flex = '1';
+		const label = el('span'); label.textContent = (it.display || 'search') + ': '; label.style.alignSelf = 'center';
+		const input = el('input'); input.type = 'text'; input.placeholder = 'query'; input.style.flex = '1';
+		input.style.font = 'inherit'; input.style.padding = '0.2em 0.4em'; input.style.border = '1px solid var(--card-border)'; input.style.borderRadius = '4px';
+		const btn = el('button', 'btn'); btn.type = 'submit'; btn.textContent = 'Search';
+		form.appendChild(label); form.appendChild(input); form.appendChild(btn);
+		form.addEventListener('submit', (e) => {
+			e.preventDefault();
+			const q = input.value.trim();
+			navigate(current.host, [buildSearchSelector(absSel(it.selector), q)], '1');
+		});
+		wrap.appendChild(form);
+		return wrap;
+	}
+
+	function renderText(selector, body) {
+		const root = el('div');
+		const title = el('div', 'text-title');
+		title.textContent = gopherAddress(current.host, selector);
+		root.appendChild(title);
+		const pre = el('pre', 'raw');
+		pre.textContent = body || '(empty)';
+		root.appendChild(pre);
+		mount(root);
+	}
+
+	// ── pay panel ──────────────────────────────────────────────────────
+	// A payable Action (kind:'pay') is NOT a tab-opening link. The Pay panel
+	// shows the full request and leads with the non-custodial winbit32 vault.
+	// For the x402 rail (USDC on Base) it ALSO offers an in-tab payer: a seed
+	// phrase typed here is derived + signed entirely in this browser (never sent
+	// to Seneschal) using the same wallet-kit x402 core winbit32 uses. The
+	// shielded-ZEC rail needs the Orchard proving stack, so it stays on the
+	// winbit32 deeplink. Nothing here moves funds without an explicit click.
+	function payBtn(text, href, cls) {
+		const a = el('a', cls || 'btn ghost');
+		a.textContent = text; a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer';
+		a.style.display = 'inline-block';
+		return a;
+	}
+
+	// Lazy-load the same-origin phrase x402 payer bundle (~0.5 MB) only when the
+	// user opts into paying in-tab; normal browsing never fetches it. CSP stays
+	// script-src 'self' because the bundle is served next to this page.
+	let _payerMod = null;
+	function loadPayer() {
+		if (!_payerMod) _payerMod = import('./x402-payer.js');
+		return _payerMod;
+	}
+
+	// A labelled form field (label over its control).
+	function payField(labelText, control) {
+		const wrap = el('div'); wrap.style.margin = '0.55em 0';
+		const lab = el('label');
+		lab.textContent = labelText;
+		lab.style.display = 'block'; lab.style.fontSize = '0.85em';
+		lab.style.fontWeight = '600'; lab.style.marginBottom = '0.25em';
+		wrap.appendChild(lab); wrap.appendChild(control);
+		return wrap;
+	}
+
+	function payInput(type) {
+		const i = el('input');
+		i.type = type;
+		i.autocomplete = 'off'; i.spellcheck = false;
+		i.setAttribute('autocapitalize', 'off'); i.setAttribute('autocorrect', 'off');
+		i.style.font = 'inherit'; i.style.padding = '0.5em';
+		i.style.border = '1px solid var(--card-border)'; i.style.borderRadius = '6px';
+		i.style.boxSizing = 'border-box';
+		return i;
+	}
+
+	// The x402-only "pay here with a phrase" sub-panel. Collapsed by default and
+	// fronted by a loud warning; the phrase is derived/signed in-tab and the
+	// field is cleared after every attempt. Reuses the wallet-kit payer bundle.
+	function buildPhrasePanel(endpoint) {
+		const adv = el('details');
+		adv.style.marginTop = '0.8em';
+		const sum = el('summary');
+		sum.textContent = 'Advanced \u2014 pay here with a recovery phrase (no winbit32)';
+		sum.style.cursor = 'pointer'; sum.style.fontWeight = '600';
+		adv.appendChild(sum);
+
+		const warn = el('div', 'note bad');
+		const b = el('b');
+		b.textContent = 'Type a seed phrase only if you understand the risk. ';
+		warn.appendChild(b);
+		warn.appendChild(document.createTextNode(
+			'It is turned into a key and signed entirely in THIS browser tab \u2014 never sent to Seneschal; only the resulting USDC payment goes to the merchant. But a web page is a soft target: prefer your winbit32 vault, and use a low-value, dedicated phrase. Browsers cannot perfectly wipe text from memory.'
+		));
+		adv.appendChild(warn);
+
+		const priceBtn = el('button', 'btn ghost');
+		priceBtn.type = 'button'; priceBtn.textContent = 'Check price (no keys)';
+		priceBtn.style.marginTop = '0.5em';
+		const priceOut = el('div', 'note'); priceOut.style.display = 'none';
+		priceBtn.addEventListener('click', async () => {
+			priceBtn.disabled = true; priceOut.style.display = ''; priceOut.className = 'note';
+			priceOut.textContent = 'Probing the endpoint\u2026';
+			try {
+				const mod = await loadPayer();
+				const r = await mod.probePrice({ url: endpoint });
+				if (r && r.ok) {
+					priceOut.textContent = `Price: $${r.priceUsd} USDC on Base \u2192 ${r.payTo || 'merchant'}`;
+				} else {
+					priceOut.className = 'note bad';
+					priceOut.textContent = `Couldn\u2019t read a price: ${r ? r.reason : 'unknown'}${r && r.detail ? ' (' + r.detail + ')' : ''}`;
+				}
+			} catch (e) {
+				priceOut.className = 'note bad';
+				priceOut.textContent = 'Price check failed: ' + ((e && e.message) || e);
+			} finally { priceBtn.disabled = false; }
+		});
+		adv.appendChild(priceBtn);
+		adv.appendChild(priceOut);
+
+		const phraseInput = payInput('password');
+		phraseInput.placeholder = 'word1 word2 \u2026 (BIP-39, 12 or 24 words)';
+		phraseInput.style.width = '100%';
+		const maxInput = payInput('number');
+		maxInput.min = '0'; maxInput.step = '0.01'; maxInput.value = '1'; maxInput.style.width = '8em';
+		adv.appendChild(payField('Recovery phrase (used once, then discarded)', phraseInput));
+		adv.appendChild(payField('Max to spend (USD)', maxInput));
+
+		const payNow = el('button', 'btn');
+		payNow.type = 'button'; payNow.textContent = 'Sign & pay in this tab';
+		const out = el('div', 'note'); out.style.display = 'none';
+		payNow.addEventListener('click', async () => {
+			const phrase = phraseInput.value;
+			if (!phrase || !phrase.trim()) {
+				out.style.display = ''; out.className = 'note bad'; out.textContent = 'Enter your recovery phrase first.';
+				return;
+			}
+			payNow.disabled = true; priceBtn.disabled = true;
+			out.style.display = ''; out.className = 'note';
+			out.textContent = 'Deriving your key and signing in this browser\u2026';
+			try {
+				const mod = await loadPayer();
+				const maxAmountUsd = Number(maxInput.value) > 0 ? Number(maxInput.value) : 1;
+				const r = await mod.payWithPhrase({ url: endpoint, phrase, maxAmountUsd });
+				if (r && r.ok) {
+					const usd = mod.atomicToUsd ? mod.atomicToUsd(r.paidAtomic) : r.paidAtomic;
+					out.className = 'note';
+					out.textContent = `Paid $${usd} USDC from ${r.address}.` + (r.txHash ? ` tx: ${r.txHash}` : '');
+				} else {
+					out.className = 'note bad';
+					out.textContent = `Payment not completed: ${r ? r.reason : 'unknown'}${r && r.detail ? ' \u2014 ' + r.detail : ''}`;
+				}
+			} catch (e) {
+				out.className = 'note bad';
+				out.textContent = 'Payment failed: ' + ((e && e.message) || e);
+			} finally {
+				phraseInput.value = ''; // drop the phrase from the field
+				payNow.disabled = false; priceBtn.disabled = false;
+			}
+		});
+		adv.appendChild(payNow);
+		adv.appendChild(out);
+		return adv;
+	}
+
+	function renderPay(item) {
+		const pay = item.pay || {};
+		const isX402 = pay.rail === 'x402';
+		const endpoint = pay.endpoint || hrefFor(item);
+		const root = el('div');
+
+		const title = el('div', 'text-title');
+		title.textContent = isX402 ? 'Pay \u2014 x402 (USDC on Base)' : 'Buy \u2014 shielded ZEC';
+		root.appendChild(title);
+
+		const lead = el('div', 'note');
+		lead.textContent = isX402
+			? 'A pay-per-call x402 endpoint (USDC on Base). The price comes from the endpoint\u2019s own 402 reply.'
+			: 'A shielded Zcash purchase. The amount is set by the marketplace listing.';
+		root.appendChild(lead);
+
+		// Custody warning. Seneschal is non-custodial BY DESIGN — it never holds
+		// keys — so the safe payer is your own winbit32 vault (human co-sign).
+		const warn = el('div', 'note bad');
+		const wb = el('b');
+		wb.textContent = 'Pay from your own wallet \u2014 keep your keys safe. ';
+		warn.appendChild(wb);
+		warn.appendChild(document.createTextNode(
+			'This page never sees your keys, and Seneschal holds none. Pay from your winbit32 vault, where a human co-signs every spend. Never type a seed phrase into a web page you don\u2019t fully control.'
+		));
+		root.appendChild(warn);
+
+		const details = el('pre', 'raw');
+		const lines = [
+			'action:   ' + (item.display || ''),
+			'rail:     ' + (pay.rail || (isX402 ? 'x402' : 'shielded')),
+			'endpoint: ' + endpoint,
+		];
+		if (pay.asset) lines.push('asset:    ' + pay.asset);
+		if (pay.amount) lines.push('amount:   ' + pay.amount);
+		details.textContent = lines.join('\n');
+		root.appendChild(details);
+
+		const actions = el('div');
+		actions.style.margin = '0.7em 0'; actions.style.display = 'flex';
+		actions.style.gap = '0.5em'; actions.style.flexWrap = 'wrap';
+		// winbit32 vault is the recommended, non-custodial payer for BOTH rails
+		// (primary button); the marketplace is a secondary route for shielded buys.
+		const vaultHref = isX402 ? 'https://winbit32.com/#x402pay.exe' : 'https://winbit32.com/#gopher.exe';
+		actions.appendChild(payBtn('Pay from your winbit32 vault \u2197', vaultHref, 'btn'));
+		if (!isX402) {
+			actions.appendChild(payBtn('Open on the marketplace \u2197', endpoint));
+		}
+		const copy = el('button', 'btn ghost');
+		copy.type = 'button'; copy.textContent = 'Copy endpoint';
+		copy.addEventListener('click', () => {
+			if (navigator.clipboard) { navigator.clipboard.writeText(endpoint); setStatus('Endpoint copied.'); }
+			else setStatus(endpoint);
+		});
+		actions.appendChild(copy);
+		root.appendChild(actions);
+
+		// x402 (USDC on Base) can be paid right here, in-tab, from a phrase —
+		// signed locally, never transmitted. Shielded ZEC can't (Orchard proving),
+		// so it keeps the winbit32 deeplink above and gets no phrase panel.
+		if (isX402) root.appendChild(buildPhrasePanel(endpoint));
+
+		mount(root);
+		setStatus(isX402 ? 'x402 payable endpoint \u2014 pay via winbit32, or in-tab with a phrase.' : 'Shielded purchase.');
+	}
+
+	// ── external link panel ────────────────────────────────────────────
+	// An external (non-gopher) link is NEVER followed automatically. Clicking
+	// one — in the tree or a menu — shows it HERE: an explicit "Open in a new
+	// tab" button (the only thing that spawns a window) plus a best-effort
+	// inline preview. Textual content (JSON / plain text / CSV / XML — i.e.
+	// most API endpoints) is fetched directly and rendered in OUR OWN themed
+	// pane (pretty-printed when it's JSON), so it reads correctly in both
+	// themes. Only non-textual pages fall back to a sandboxed iframe — and
+	// that iframe's backdrop follows the theme, because a dark page propagates
+	// its colour-scheme into a cross-origin frame (Chrome renders e.g. its
+	// JSON viewer with LIGHT text there; painting the frame white behind it
+	// made the old preview white-on-white in dark mode).
+	const PREVIEW_MAX_CHARS = 60000;
+	function previewTextual(box, href) {
+		const cap = el('div', 'g-info');
+		cap.style.paddingLeft = '0';
+		cap.textContent = 'Fetching a preview\u2026';
+		box.replaceChildren(cap);
+		const done = (capText, node) => { cap.textContent = capText; if (node) box.appendChild(node); };
+		fetch(href, {
+			headers: { Accept: 'application/json, text/plain;q=0.9, */*;q=0.5' },
+			redirect: 'follow',
+			signal: (AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined)
+		}).then(async (res) => {
+			const ct = (res.headers.get('content-type') || '').toLowerCase();
+			const textual = /\bjson\b|text\/|xml|csv|javascript/.test(ct) && !/html/.test(ct);
+			if (!textual) { previewFrame(box, href); return; }
+			let body = await res.text();
+			// Pretty-print JSON so a 402 challenge or a fact payload is readable.
+			if (/\bjson\b/.test(ct)) {
+				try { body = JSON.stringify(JSON.parse(body), null, 2); } catch (_) {}
+			}
+			const truncated = body.length > PREVIEW_MAX_CHARS;
+			const pre = el('pre', 'raw');
+			pre.textContent = (body || '(empty body)').slice(0, PREVIEW_MAX_CHARS) + (truncated ? '\n\u2026 (truncated)' : '');
+			done('Inline preview \u2014 HTTP ' + res.status + (ct ? ' \u00b7 ' + ct.split(';')[0] : '') + (res.status === 402 ? ' (x402 payment challenge \u2014 the price quote below is the point)' : '') + ':', pre);
+		}).catch(() => {
+			// CORS/network refused a direct read — fall back to the iframe.
+			previewFrame(box, href);
+		});
+	}
+	function previewFrame(box, href) {
+		const cap = el('div', 'g-info');
+		cap.style.paddingLeft = '0';
+		cap.textContent = 'Inline preview (some sites refuse embedding \u2014 use the button above if this stays blank):';
+		const frame = el('iframe', 'preview-frame');
+		frame.src = href;
+		frame.title = 'Preview of ' + href;
+		frame.setAttribute('sandbox', 'allow-scripts allow-popups allow-forms');
+		frame.setAttribute('referrerpolicy', 'no-referrer');
+		frame.loading = 'lazy';
+		box.replaceChildren(cap, frame);
+	}
+	function renderExternal(href, label) {
+		const root = el('div');
+		const title = el('div', 'text-title');
+		title.textContent = label || href;
+		root.appendChild(title);
+
+		const note = el('div', 'note');
+		note.textContent = 'External link \u2014 this points outside the Gopher directory. Nothing opens a new tab unless you click the button below.';
+		root.appendChild(note);
+
+		const details = el('pre', 'raw');
+		details.textContent = href;
+		root.appendChild(details);
+
+		const actions = el('div');
+		actions.style.margin = '0.7em 0'; actions.style.display = 'flex';
+		actions.style.gap = '0.5em'; actions.style.flexWrap = 'wrap';
+		actions.appendChild(payBtn('Open in a new tab \u2197', href));
+		const copy = el('button', 'btn ghost');
+		copy.type = 'button'; copy.textContent = 'Copy link';
+		copy.addEventListener('click', () => {
+			if (navigator.clipboard) { navigator.clipboard.writeText(href); setStatus('Link copied.'); }
+			else setStatus(href);
+		});
+		actions.appendChild(copy);
+		root.appendChild(actions);
+
+		if (/^https:\/\//i.test(href)) {
+			const box = el('div');
+			root.appendChild(box);
+			previewTextual(box, href);
+		}
+
+		mount(root);
+		setStatus('External link \u2014 preview shown; open in a new tab when ready.');
+	}
+
+	// ── community directory (live, board-driven) ───────────────────────
+	// The "app for gopher over https": reads the McPai gopher-sites board and
+	// lists ONLY the suggestions that actually serve a readable agent.gopher.
+	// The filter runs right here in the browser — a site passes if its card
+	// can be fetched cross-origin (CORS) and parses as a gopher menu. No
+	// server-side curation to go stale; the board is the input, the check is
+	// live, and every listed row drills in with the normal reader.
+	const COMMUNITY_BOARD_URL = 'https://mcpai.forum/v1/board/gopher-sites?limit=100';
+	const COMMUNITY_SUGGEST_URL = 'https://mcpai.forum/#b/gopher-sites';
+	const COMMUNITY_MAX_HOSTS = 24;
+	const COMMUNITY_CONCURRENCY = 4;
+
+	// Pull a candidate host out of one board notice: prefer the url field,
+	// fall back to the first https:// URL in the body. Returns a bare
+	// lowercase hostname or null.
+	function communityHostFromNotice(n) {
+		const cand = (n && typeof n.url === 'string' && n.url) ||
+			(n && typeof n.body === 'string' && (n.body.match(/https:\/\/[^\s"'<>]+/i) || [])[0]) || '';
+		try {
+			const u = new URL(cand);
+			if (u.protocol !== 'https:') return null;
+			return u.host.toLowerCase();
+		} catch (_) { return null; }
+	}
+
+	// Dedupe, keeping first appearance (the board is ranked, so the highest-
+	// boosted suggestion of a host wins and carries its notice metadata).
+	// The reader's own home host is skipped — it's the directory, not a
+	// community suggestion (the pinned how-to links back to it).
+	function communityCandidates(notices) {
+		const seen = new Set([HOME_HOST]);
+		const out = [];
+		for (const n of notices || []) {
+			const host = communityHostFromNotice(n);
+			if (!host || seen.has(host)) continue;
+			seen.add(host);
+			out.push({ host, notice: n });
+			if (out.length >= COMMUNITY_MAX_HOSTS) break;
+		}
+		return out;
+	}
+
+	// Probe one candidate: its root card must fetch (CORS willing) and parse
+	// to at least one gopher item. First info line doubles as the tagline.
+	async function probeCommunitySite(host) {
+		const r = await fetchRaw(host, ROOT_SEL);
+		if (!usable(r)) {
+			const reason = r && r.error ? 'unreachable (no CORS or no card)' :
+				(r && r.looksHtml ? 'serves HTML, not a gopher card' :
+					('HTTP ' + (r && r.status ? r.status : '?')));
+			return { host, ok: false, reason };
+		}
+		const items = parseMenu(r.body);
+		if (!items.length) return { host, ok: false, reason: 'empty menu' };
+		const tag = items.find((i) => i.type === 'i' && i.display && i.display.trim());
+		return { host, ok: true, tagline: tag ? tag.display.trim() : '' };
+	}
+
+	async function renderCommunity() {
+		current = { host: HOME_HOST, selector: '#community' };
+		addr.value = 'community';
+		banner.style.display = 'none';
+		loc.replaceChildren();
+		const scheme = el('span', 'scheme'); scheme.textContent = 'gopher://'; loc.appendChild(scheme);
+		const here = el('span', 'here'); here.textContent = 'community (live from the McPai board)'; loc.appendChild(here);
+		if (decodeURIComponent(location.hash.slice(1)) !== 'community') {
+			suppressHash = true;
+			location.hash = 'community';
+		}
+
+		const root = el('div');
+		const title = el('div', 'text-title');
+		title.textContent = 'Community gopherspace \u2014 live';
+		root.appendChild(title);
+		const lead = el('div', 'note');
+		lead.textContent = 'Sites suggested on the McPai gopher-sites board. Each suggestion is checked right here in your browser: it is listed only if its /.well-known/agent.gopher answers (CORS on) and parses. Boosts rank the list.';
+		root.appendChild(lead);
+		const listBox = el('div', 'menu');
+		root.appendChild(listBox);
+		const failBox = el('div');
+		root.appendChild(failBox);
+
+		const actions = el('div');
+		actions.style.margin = '0.8em 0 0'; actions.style.display = 'flex';
+		actions.style.gap = '0.5em'; actions.style.flexWrap = 'wrap';
+		actions.appendChild(payBtn('Suggest a site (McPai board) \u2197', COMMUNITY_SUGGEST_URL));
+		const curated = el('button', 'btn ghost');
+		curated.type = 'button'; curated.textContent = 'Curated snapshot (drill in)';
+		curated.addEventListener('click', () => navigate('mcpai.forum', ['/.well-known/agent/community.gopher'], '1'));
+		actions.appendChild(curated);
+		root.appendChild(actions);
+		mount(root);
+
+		const busy = el('div', 'g-info');
+		busy.textContent = 'Reading the gopher-sites board\u2026';
+		listBox.appendChild(busy);
+		setStatus('Loading community suggestions\u2026');
+
+		let notices;
+		try {
+			const res = await fetch(COMMUNITY_BOARD_URL, {
+				headers: { accept: 'application/json' },
+				signal: (AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined)
+			});
+			if (!res.ok) throw new Error('HTTP ' + res.status);
+			notices = (await res.json()).notices || [];
+		} catch (e) {
+			busy.remove();
+			const bad = el('div', 'note bad');
+			bad.textContent = 'Could not read the gopher-sites board (' + ((e && e.message) || e) + '). Try again in a minute, or open the curated snapshot below.';
+			listBox.appendChild(bad);
+			setStatus('');
+			return;
+		}
+
+		const candidates = communityCandidates(notices);
+		if (!candidates.length) {
+			busy.remove();
+			const none = el('div', 'note');
+			none.textContent = 'No suggestions on the board yet \u2014 yours could be first. Post a site that serves /.well-known/agent.gopher (with CORS *) and it appears here as soon as it passes the check.';
+			listBox.appendChild(none);
+			setStatus('No community sites yet.');
+			return;
+		}
+
+		busy.textContent = 'Checking ' + candidates.length + ' suggested site' + (candidates.length === 1 ? '' : 's') + ' live\u2026';
+		const failures = [];
+		let passed = 0;
+		const renderPass = (cand, probe) => {
+			const row = el('div', 'g-row');
+			const tag = el('span', 'g-tag'); tag.textContent = '\u25B8'; row.appendChild(tag);
+			const a = el('a', 'g-link');
+			a.textContent = cand.host + (probe.tagline ? ' \u2014 ' + probe.tagline : '');
+			a.href = '#'; a.title = 'Drill into ' + cand.host + ' (in-app)';
+			a.addEventListener('click', (e) => { e.preventDefault(); navigate(cand.host, [ROOT_SEL], '1'); });
+			row.appendChild(a);
+			row.appendChild(document.createTextNode(' '));
+			const raw = el('a', 'g-ext');
+			raw.textContent = '\u2197'; raw.title = 'Open the raw card in a new tab';
+			raw.href = 'https://' + cand.host + ROOT_SEL;
+			raw.target = '_blank'; raw.rel = 'noopener noreferrer nofollow';
+			row.appendChild(raw);
+			const meta = el('div', 'g-info');
+			const w = Number(cand.notice.weight_usd) > 0 ? ' \u00b7 \u25B2 $' + cand.notice.weight_usd : '';
+			meta.textContent = '  suggested by @' + (cand.notice.handle || 'anon') + w;
+			listBox.insertBefore(row, busy);
+			listBox.insertBefore(meta, busy);
+		};
+
+		// Small concurrency pool: check a few sites at a time, render as they
+		// land, and keep the page responsive on a long list.
+		let next = 0;
+		const worker = async () => {
+			while (next < candidates.length) {
+				const cand = candidates[next++];
+				const probe = await probeCommunitySite(cand.host);
+				if (probe.ok) { passed++; renderPass(cand, probe); }
+				else failures.push({ host: cand.host, reason: probe.reason });
+			}
+		};
+		await Promise.all(Array.from({ length: Math.min(COMMUNITY_CONCURRENCY, candidates.length) }, worker));
+
+		busy.remove();
+		if (!passed) {
+			const none = el('div', 'note');
+			none.textContent = 'None of the ' + candidates.length + ' suggestions passed the live check yet.';
+			listBox.appendChild(none);
+		}
+		if (failures.length) {
+			const det = document.createElement('details');
+			det.style.marginTop = '0.6em';
+			const sum = document.createElement('summary');
+			sum.textContent = failures.length + ' suggestion' + (failures.length === 1 ? '' : 's') + ' didn\u2019t pass the live check';
+			sum.style.cursor = 'pointer'; sum.style.fontSize = '0.85em'; sum.style.color = 'var(--muted)';
+			det.appendChild(sum);
+			for (const f of failures) {
+				const line = el('div', 'g-info');
+				line.textContent = f.host + ' \u2014 ' + f.reason;
+				det.appendChild(line);
+			}
+			failBox.appendChild(det);
+		}
+		setStatus(passed + ' of ' + candidates.length + ' suggested sites answered with a readable card.');
+	}
+
+	function renderNotGopher(host, selector, r) {
+		const root = el('div');
+		const n = el('div', 'note bad');
+		n.textContent = host + ' returned no Gopher menu here (content-type: ' + (r.contentType || 'unknown') + '). This site may not publish an agent.gopher.';
+		root.appendChild(n);
+		const open = el('a', 'btn ghost');
+		open.textContent = 'Open https://' + host + selector + ' \u2197';
+		open.href = 'https://' + host + selector;
+		open.target = '_blank'; open.rel = 'noopener noreferrer nofollow';
+		open.style.display = 'inline-block'; open.style.margin = '0.7em 0';
+		root.appendChild(open);
+		if (r.body) {
+			const pre = el('pre', 'raw');
+			pre.textContent = r.body.slice(0, 2000);
+			root.appendChild(pre);
+		}
+		mount(root);
+	}
+
+	function renderFetchError(host, selector, r) {
+		const root = el('div');
+		const n = el('div', 'note bad');
+		const isCors = r && r.error && (r.error.name === 'TypeError');
+		n.textContent = isCors
+			? ('Could not read ' + host + ' from the browser. The site either has no /.well-known/agent.gopher or does not allow cross-origin reads (no CORS header). Only Seneschal and its neighbours are guaranteed to allow it.')
+			: ('Could not load ' + gopherAddress(host, selector) + (r && r.status ? ' (HTTP ' + r.status + ')' : '') + '.');
+		root.appendChild(n);
+		const open = el('a', 'btn ghost');
+		open.textContent = 'Open https://' + host + selector + ' \u2197';
+		open.href = 'https://' + host + selector;
+		open.target = '_blank'; open.rel = 'noopener noreferrer nofollow';
+		open.style.display = 'inline-block'; open.style.margin = '0.7em 0';
+		root.appendChild(open);
+		mount(root);
+	}
+
+	// ── breadcrumb (gopher hierarchy) ──────────────────────────────────
+	function renderCrumbs(host, selector) {
+		loc.replaceChildren();
+		const scheme = el('span', 'scheme'); scheme.textContent = 'gopher://'; loc.appendChild(scheme);
+		const hostA = el('a'); hostA.textContent = host; hostA.href = '#';
+		hostA.addEventListener('click', (e) => { e.preventDefault(); navigate(host, [ROOT_SEL], '1'); });
+		loc.appendChild(hostA);
+		const segs = cleanSegments(selector);
+		segs.forEach((seg, i) => {
+			const sep = el('span', 'sep'); sep.textContent = '/'; loc.appendChild(sep);
+			if (i === segs.length - 1) {
+				const here = el('span', 'here'); here.textContent = seg; loc.appendChild(here);
+			} else {
+				const a = el('a'); a.textContent = seg; a.href = '#';
+				const cands = candidatesForCleanPath(segs.slice(0, i + 1));
+				a.addEventListener('click', (e) => { e.preventDefault(); navigate(host, cands, '1'); });
+				loc.appendChild(a);
+			}
+		});
+	}
+
+	// ── tree (left, lazy) ──────────────────────────────────────────────
+	function treeIsNavigable(t) { return t === '1' || t === '0' || t === 'h' || t === '7'; }
+
+	function makeTreeNode(item, depth, host) {
+		const isMenu = item.type === '1';
+		const isPay = item.kind === 'pay';
+		const href = item.type === 'h' ? hrefFor(item) : '';
+		const br = item.type === 'h' ? asBrowsable(href) : null;
+		const node = {
+			host, type: item.type, display: item.display,
+			selector: isMenu || item.type === '0' || item.type === '7' ? absSel(item.selector) : (br ? br.selector : ''),
+			extHost: br ? br.host : host,
+			href, browsable: !!br,
+			loaded: false, expanded: false, kids: null, parent: null
+		};
+		const row = el('div', 't-row');
+		row.style.paddingLeft = (0.35 + depth * 0.85) + 'em';
+		const twist = el('span', 't-twist');
+		const expandable = isMenu || (item.type === 'h' && br);
+		if (expandable) { twist.textContent = '\u25B8'; }
+		else { twist.classList.add('leaf'); twist.textContent = '\u00b7'; }
+		row.appendChild(twist);
+		const ico = el('span', 't-ico');
+		ico.textContent = isMenu ? '' : (isPay ? '\u{1F4B3}' : (TREE_ICON[item.type] || ''));
+		if (ico.textContent) row.appendChild(ico);
+		const label = el('a', 't-label');
+		label.textContent = item.display || item.selector || href;
+		if (item.type === 'h' && !br && !isPay) label.classList.add('ext');
+		row.appendChild(label);
+
+		const kidsWrap = el('div', 't-kids');
+		node.row = row; node.twist = twist; node.label = label; node.kidsWrap = kidsWrap; node.depth = depth;
+
+		if (expandable) {
+			twist.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); toggleTreeNode(node); });
+		}
+		label.addEventListener('click', (e) => {
+			e.preventDefault();
+			// Payable Action → the Pay panel (never a tab; it isn't a web URL).
+			if (isPay) { closeDrawer(); renderPay(item); return; }
+			// External web/MCP link → show it in the MAIN PANE (preview + an
+			// explicit "open in a new tab" button). A tree click NEVER spawns a
+			// window — that was the "every click opens a tab" annoyance.
+			if (item.type === 'h' && !br) {
+				closeDrawer();
+				treeEl.querySelectorAll('.t-row.active').forEach((r) => r.classList.remove('active'));
+				row.classList.add('active');
+				renderExternal(href, item.display);
+				return;
+			}
+			// Text leaf → load it and (on mobile) get out of the way.
+			if (item.type === '0') { closeDrawer(); navigate(node.host, [node.selector], '0'); return; }
+			// Expandable folder (submenu or a browsable card): navigate AND expand
+			// the tree (expandTreeFor runs inside navigate). Keep the drawer open
+			// on mobile so the user can keep drilling.
+			navigate(node.extHost, [node.selector], '1');
+		});
+
+		// Register under (host, selector) — but KEEP FIRST. A later "← Back to …"
+		// or cross-link that points at a selector already in the tree must NOT
+		// overwrite the canonical (shallower) node, or navigating to it would
+		// expand the WRONG place (the bug where "Back" opened the level above
+		// nested under itself). Flag the duplicate so the tree can skip it.
+		if (node.selector) {
+			const dupKey = keyFor(node.extHost, node.selector);
+			node.isBackRef = tree.byKey.has(dupKey);
+			if (!node.isBackRef) tree.byKey.set(dupKey, node);
+		}
+		return node;
+	}
+
+	function setTwist(node) {
+		if (node.twist.classList.contains('leaf')) return;
+		node.twist.textContent = node.expanded ? '\u25BE' : '\u25B8';
+	}
+
+	function populateChildren(node, items, host) {
+		node.kidsWrap.replaceChildren();
+		const kids = [];
+		for (const it of items) {
+			if (it.type === 'i' || it.type === '3') continue;
+			if (!treeIsNavigable(it.type)) continue;
+			const child = makeTreeNode(it, node.depth + 1, host);
+			// A "← Back to …" / cross-link that targets a node already in the tree
+			// is redundant here (and used to nest the parent under itself). The
+			// hierarchy already shows that node, so skip it in the tree — it still
+			// appears in the menu pane, where a "Back" link makes sense.
+			if (child.isBackRef) continue;
+			child.parent = node;
+			node.kidsWrap.appendChild(child.row);
+			node.kidsWrap.appendChild(child.kidsWrap);
+			kids.push(child);
+		}
+		if (kids.length === 0) {
+			const empty = el('div', 't-empty'); empty.textContent = '(no sub-items)';
+			node.kidsWrap.appendChild(empty);
+		}
+		node.kids = kids; node.loaded = true;
+	}
+
+	// Expanding a folder via its twist ALSO opens it in the main pane, so a tree
+	// click and a menu click now agree ("expanding opens it in the main window").
+	// navigate() loads the pane and calls expandTreeFor(), which populates +
+	// expands this very node from the items it just fetched — no separate fetch
+	// path to keep in sync. Collapsing stays local (no navigation).
+	function toggleTreeNode(node) {
+		if (node.expanded) { node.expanded = false; node.kidsWrap.classList.remove('open'); setTwist(node); return; }
+		navigate(node.extHost, [node.selector], '1');
+	}
+
+	// Rebuild the tree for a host from its root menu (seeds the top level).
+	async function ensureTree(host) {
+		if (tree.host === host && tree.root) return;
+		tree.host = host; tree.byKey = new Map();
+		treeEl.replaceChildren();
+		const title = el('div', 'tree-title'); title.textContent = 'gopher://' + host; treeEl.appendChild(title);
+		const rootNode = makeTreeNode({ type: '1', display: host, selector: ROOT_SEL }, 0, host);
+		tree.root = rootNode;
+		treeEl.appendChild(rootNode.row); treeEl.appendChild(rootNode.kidsWrap);
+		const r = await fetchRaw(host, ROOT_SEL);
+		if (usable(r)) {
+			populateChildren(rootNode, parseMenu(r.body), host);
+			rootNode.expanded = true; rootNode.kidsWrap.classList.add('open'); setTwist(rootNode);
+		} else {
+			const bad = el('div', 't-empty'); bad.textContent = '(no readable card)';
+			rootNode.kidsWrap.replaceChildren(bad); rootNode.kidsWrap.classList.add('open');
+		}
+	}
+
+	function treeNodeFor(host, selector) {
+		return tree.byKey.get(keyFor(host, selector)) ||
+			(selector === ROOT_SEL && tree.root && tree.root.host === host ? tree.root : null);
+	}
+
+	function expandNode(node) {
+		if (node.twist.classList.contains('leaf')) return;
+		node.expanded = true; node.kidsWrap.classList.add('open'); setTwist(node);
+	}
+
+	// Whenever we land on a menu, grow the tree to match: populate the node's
+	// children from the items we just fetched (no second request), expand it,
+	// and reveal the whole path by expanding every ancestor. This is what makes
+	// clicks in the tree (and links in the pane) "expand the tree".
+	function expandTreeFor(host, selector, items) {
+		const node = treeNodeFor(host, selector);
+		if (!node) return;
+		const expandable = node.type === '1' || (node.type === 'h' && node.browsable);
+		if (expandable) {
+			if (!node.loaded && items) populateChildren(node, items, node.browsable ? node.extHost : host);
+			expandNode(node);
+		}
+		for (let p = node.parent; p; p = p.parent) expandNode(p);
+	}
+
+	function highlightTree(host, selector) {
+		treeEl.querySelectorAll('.t-row.active').forEach((r) => r.classList.remove('active'));
+		const node = treeNodeFor(host, selector);
+		if (node) {
+			node.row.classList.add('active');
+			node.row.scrollIntoView({ block: 'nearest' });
+		}
+	}
+
+	// ── navigation ─────────────────────────────────────────────────────
+	function updateChrome(host, selector) {
+		addr.value = gopherAddress(host, selector);
+		renderCrumbs(host, selector);
+		const thirdParty = host !== HOME_HOST;
+		banner.style.display = thirdParty ? 'block' : 'none';
+		bannerHost.textContent = host;
+		const hash = gopherAddress(host, selector);
+		if (decodeURIComponent(location.hash.slice(1)) !== hash) {
+			suppressHash = true;
+			location.hash = hash;
+		}
+	}
+
+	function pushHistory(entry) {
+		const top = stack[stack.length - 1];
+		if (!top || top.host !== entry.host || top.selector !== entry.selector || top.kind !== entry.kind) stack.push(entry);
+		btnBack.disabled = stack.length < 2;
+	}
+
+	// host: target host; candidates: ordered selector candidates; type: '1'|'0'
+	async function navigate(host, candidates, type) {
+		host = (host || HOME_HOST).toLowerCase();
+		const want = candidates && candidates.length ? candidates : [ROOT_SEL];
+		setStatus('Loading ' + gopherAddress(host, want[0]) + ' \u2026');
+		const { selector, r } = await resolveDoc(host, want);
+		current = { host, selector };
+		await ensureTree(host);
+		updateChrome(host, selector);
+		if (!r || r.error) { setStatus(''); pushHistory({ host, selector, kind: 'err' }); renderFetchError(host, selector, r || {}); return; }
+		if (r.looksHtml || (!r.ok && !r.body)) { setStatus(''); pushHistory({ host, selector, kind: 'err' }); renderNotGopher(host, selector, r); return; }
+		setStatus(r.body.length > 60000 ? 'Loaded (large document).' : 'Loaded.');
+		if (type === '0') {
+			pushHistory({ host, selector, kind: 'text' });
+			renderText(selector, r.body);
+		} else {
+			pushHistory({ host, selector, kind: 'menu' });
+			const items = parseMenu(r.body);
+			mount(renderMenu(items));
+			expandTreeFor(host, selector, items);
+		}
+		highlightTree(host, selector);
+	}
+
+	function back() {
+		if (stack.length < 2) return;
+		stack.pop();
+		const prev = stack.pop();
+		navigate(prev.host, [prev.selector], prev.kind === 'text' ? '0' : '1');
+	}
+
+	function navigateInput(value) {
+		// The live community view has a reserved "address" so it round-trips
+		// through the address bar and the #hash like a real location.
+		if ((value || '').trim().toLowerCase() === 'community') { renderCommunity(); return; }
+		const parsed = parseAddress(value);
+		if (!parsed) return;
+		navigate(parsed.host, parsed.candidates, '1');
+	}
+
+	// ── mobile drawer ──────────────────────────────────────────────────
+	function openDrawer() { treeEl.classList.add('open'); treeBackdrop.classList.add('show'); }
+	function closeDrawer() { treeEl.classList.remove('open'); treeBackdrop.classList.remove('show'); }
+
+	// ── wiring ─────────────────────────────────────────────────────────
+	document.getElementById('nav-form').addEventListener('submit', (e) => { e.preventDefault(); closeDrawer(); navigateInput(addr.value); });
+	document.getElementById('btn-home').addEventListener('click', () => { closeDrawer(); navigate(HOME_HOST, [ROOT_SEL], '1'); });
+	btnBack.addEventListener('click', back);
+	treeToggle.addEventListener('click', () => { treeEl.classList.contains('open') ? closeDrawer() : openDrawer(); });
+	treeBackdrop.addEventListener('click', closeDrawer);
+	// Dark toggle: persist to the shared sen-theme key so it round-trips with
+	// the landing page (pre-paint script already applied the initial value).
+	const darkBtn = document.getElementById('toggle-dark');
+	function reflectDark() { if (darkBtn) darkBtn.setAttribute('aria-pressed', document.documentElement.getAttribute('data-theme') === 'dark' ? 'true' : 'false'); }
+	if (darkBtn) darkBtn.addEventListener('click', () => {
+		const dd = document.documentElement, next = dd.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+		dd.setAttribute('data-theme', next);
+		try { localStorage.setItem('sen-theme', next); } catch (e) {}
+		reflectDark();
+	});
+	reflectDark();
+	// Intro auto-hide: the first genuine interaction with the reader (a click
+	// in the workspace, an address submit, a Try-chip) collapses the lead and
+	// remembers that. Auto-hide only ever fires for someone who has NEVER made
+	// a choice — once the stored value exists ('hidden' or 'shown') it wins,
+	// and only the h1 toggles it, so explicitly re-showing the blurb sticks.
+	const introTitle = document.querySelector('h1');
+	function setIntro(hidden) {
+		const dd = document.documentElement;
+		if (hidden) dd.setAttribute('data-intro', 'hidden'); else dd.removeAttribute('data-intro');
+		try { localStorage.setItem('sen-gopher-intro', hidden ? 'hidden' : 'shown'); } catch (e) {}
+		if (introTitle) introTitle.title = hidden ? 'Show the intro' : 'Hide the intro';
+	}
+	function markUsed() {
+		try { if (localStorage.getItem('sen-gopher-intro')) return; } catch (e) {}
+		setIntro(true);
+	}
+	document.querySelector('.workspace').addEventListener('click', markUsed);
+	document.getElementById('nav-form').addEventListener('submit', markUsed);
+	document.querySelector('.examples').addEventListener('click', markUsed);
+	if (introTitle) {
+		introTitle.title = document.documentElement.hasAttribute('data-intro') ? 'Show the intro' : 'Hide the intro';
+		introTitle.addEventListener('click', () => setIntro(!document.documentElement.hasAttribute('data-intro')));
+	}
+	for (const a of document.querySelectorAll('.examples a[data-go]')) {
+		a.addEventListener('click', (e) => { e.preventDefault(); navigateInput(a.getAttribute('data-go')); });
+	}
+	const goCommunity = document.getElementById('go-community');
+	if (goCommunity) goCommunity.addEventListener('click', (e) => { e.preventDefault(); markUsed(); renderCommunity(); });
+	window.addEventListener('hashchange', () => {
+		if (suppressHash) { suppressHash = false; return; }
+		const h = decodeURIComponent(location.hash.slice(1));
+		if (h === 'community') { renderCommunity(); return; }
+		if (h) navigateInput(h);
+	});
+
+	// First paint: deep-link from #hash (incl. the live community view),
+	// else Seneschal's root.
+	const initial = decodeURIComponent(location.hash.slice(1));
+	if (initial === 'community') renderCommunity();
+	else if (initial) navigateInput(initial);
+	else navigate(HOME_HOST, [ROOT_SEL], '1');
+})();
+</script>
+
+</body>
+</html>

@@ -29,6 +29,8 @@ MAPPINGS=(
 	"landing.html:index.html"
 	"index.html:docs/index.html"
 	"stats.html:stats/index.html"
+	# Human-readable Gopher-over-HTTPS guide, served at seneschal.space/gopher
+	"gopher.html:gopher/index.html"
 	"paymaster.html:docs/paymaster.html"
 	"orchard-bug-view-keys.html:docs/orchard-bug-view-keys.html"
 	"panel.html:panel/index.html"

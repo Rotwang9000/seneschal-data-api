@@ -5,6 +5,7 @@
 
 import { describe, test, expect } from '@jest/globals';
 import { buildX402Config, describePaywall, discoveryConfigForRouteKey, createFacilitatorClient, CDP_FACILITATOR_URL, PREMIUM_ROUTES } from '../src/x402.js';
+import { X402_DESCRIPTION_MAX_CHARS } from 'payments-gateway';
 import { declareDiscoveryExtension, validateDiscoveryExtension } from '@x402/extensions/bazaar';
 import { checkIfBazaarNeeded } from '@x402/core/server';
 
@@ -142,6 +143,20 @@ describe('buildX402Config', () => {
 		expect(idOnly.facilitatorUrl).toBe('https://x402.org/facilitator');
 		const secretOnly = buildX402Config({ cfg: baseCfg({ x402CdpApiKeySecret: 'key-secret' }), env: {} });
 		expect(secretOnly.facilitatorMode).toBe('url');
+	});
+});
+
+// Coinbase's facilitator schema caps the paymentRequirements description
+// at 500 chars; anything longer 402s fine but can never SETTLE (verify
+// answers an opaque invalid_request — found live Jul 2026 on five routes).
+// resolveRoutePrices clamps as a safety net, but the catalogue should fit
+// as-written so no sales copy is silently truncated.
+describe('route descriptions fit the CDP facilitator cap', () => {
+	test('every combined-catalogue description is ≤ 500 chars as-written', () => {
+		const over = PREMIUM_ROUTES
+			.filter((r) => (r.description ?? '').length > X402_DESCRIPTION_MAX_CHARS)
+			.map((r) => `${r.method} ${r.path} (${r.description.length})`);
+		expect(over).toEqual([]);
 	});
 });
 

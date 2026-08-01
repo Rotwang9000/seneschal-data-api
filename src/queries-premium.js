@@ -14,7 +14,8 @@
 
 import {
 	listAtRiskBorrowers,
-	listBorrowers
+	listBorrowers,
+	builderDisplayName
 } from './queries.js';
 import { MAX_LIMIT } from './config.js';
 
@@ -27,6 +28,13 @@ const DEFAULT_LIQUIDATION_BONUS = 0.06;
 // Cap on "similar borrowers" inspected for market-intel joins. Keeps
 // queries deterministic on big at-risk sets.
 const PREMIUM_MAX_BORROWERS = 2000;
+
+// Sanity ceiling for a single borrower's debt-USD. Morpho snapshots carry
+// unreliable USD figures for dead/oracle-broken markets (values like 5e12
+// showed up in production) — no real position exceeds ~1e9. Rows above the
+// ceiling keep their raw figures but are flagged and ranked with EV 0 so
+// garbage can't lead the paid feed (or the free sample derived from it).
+export const MAX_PLAUSIBLE_DEBT_USD = 1e9;
 
 // 7-day window default for "recent" rollups. Tuneable per-call.
 const DEFAULT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -470,7 +478,11 @@ function annotateOpportunities({ borrowers, marketIntel, ourAttemptIntel, liquid
 	const out = [];
 	for (const b of borrowers) {
 		const debtUsd = Number(b.debt_usd) || 0;
-		const grossBonus = debtUsd * liquidationBonus;
+		// Oracle-broken/dead Morpho markets report absurd USD figures
+		// (trillions). Zero their EV so garbage can't lead the ranking,
+		// and say why — silently dropping them would hide real positions.
+		const plausible = debtUsd <= MAX_PLAUSIBLE_DEBT_USD;
+		const grossBonus = plausible ? debtUsd * liquidationBonus : 0;
 		const intel = marketIntelForRow(b, marketIntel);
 		const winRate = intel.win_rate;
 		const ev = grossBonus * winRate;
@@ -479,6 +491,7 @@ function annotateOpportunities({ borrowers, marketIntel, ourAttemptIntel, liquid
 			...b,
 			expected_value_usd: Number(ev.toFixed(2)),
 			gross_bonus_usd: Number(grossBonus.toFixed(2)),
+			...(plausible ? {} : { data_quality: 'implausible_debt_usd — oracle-broken or dead market; USD figures untrusted, EV zeroed' }),
 			market_intel: intel.public,
 			our_attempt_intel: our
 				? {
@@ -521,6 +534,332 @@ function marketIntelForRow(borrower, marketIntel) {
 			window_observed_liquidations: observed,
 			window_baseline_liquidations: baseline,
 			method: 'global_window_rate'
+		}
+	};
+}
+
+// ── Premium builder-bid CSV export ───────────────────────────────────
+//
+// The single most-requested data product on the board's data-requests
+// channel: a downloadable CSV of per-slot builder bids over a chosen
+// block range. Same shadow-blocks.jsonl source as the leaderboard +
+// builder-stats — zero extra collection, just a new projection and a
+// text/csv serialiser. Honest about provenance: `actual_*` is the
+// WINNING builder's proposer payment for that slot (the market-clearing
+// value), `shadow_*` is Seneschal's own rbuilder synthetic bid (sparse).
+
+// Stable column order — exported so the test + any docs stay in lockstep
+// with the serialiser.
+export const BUILDER_BIDS_CSV_COLUMNS = Object.freeze([
+	'block', 'ts_ms', 'iso_time', 'miner', 'builder',
+	'actual_total_eth', 'actual_priority_eth', 'actual_coinbase_eth',
+	'shadow_bid_eth', 'would_have_won', 'tx_count'
+]);
+
+// Caps keep a single paid call bounded — the file is unindexed so every
+// call streams it whole, and the response is held in memory before send.
+const MAX_CSV_BLOCK_SPAN = 100_000;             // ~14 days at 12s slots
+const MAX_CSV_ROWS = 250_000;
+const DEFAULT_CSV_WINDOW_MS = ONE_DAY_MS;
+const MAX_CSV_WINDOW_MS = 30 * ONE_DAY_MS;
+
+// RFC-4180-ish cell quoting: wrap in quotes only when the value contains
+// a comma, quote, or newline; double any embedded quotes.
+export function csvCell(value) {
+	if (value === undefined || value === null) return '';
+	const s = String(value);
+	return /[",\n]/u.test(s) ? `"${s.replace(/"/gu, '""')}"` : s;
+}
+
+function ethFromWei(raw) {
+	if (raw === undefined || raw === null) return '';
+	try {
+		const wei = typeof raw === 'bigint' ? raw : BigInt(raw);
+		return (Number(wei) / 1e18).toFixed(9);
+	} catch { return ''; }
+}
+
+function requireBlockInt(value, field) {
+	const n = Number(value);
+	if (!Number.isInteger(n) || n < 0) {
+		throw new TypeError(`${field}: '${value}' must be a non-negative integer block number`);
+	}
+	return n;
+}
+
+export const BUILDER_BIDS_FORMATS = Object.freeze(['csv', 'jsonl']);
+
+export function requireBuilderBidsFormat(value) {
+	const v = (value ?? 'csv').toString().toLowerCase();
+	if (!BUILDER_BIDS_FORMATS.includes(v)) {
+		throw new TypeError(`format: '${value}' must be one of ${BUILDER_BIDS_FORMATS.join('|')}`);
+	}
+	return v;
+}
+
+// Shared row projection for both serialisers — one place decides how a
+// shadow snapshot maps to the export columns, so CSV cells and JSONL
+// fields can never drift apart.
+function projectBuilderBidRow(r) {
+	const shadowEth = r.shadow_bid_eth != null
+		? Number(Number(r.shadow_bid_eth).toFixed(9))
+		: numberOrNullFromWei(r.shadow_bid_wei);
+	const totalEth = r.actual_total_eth != null
+		? Number(Number(r.actual_total_eth).toFixed(9))
+		: numberOrNullFromWei(r.actual_total_wei);
+	return {
+		block: r.block ?? null,
+		ts_ms: r.ts_ms ?? null,
+		iso_time: typeof r.ts_ms === 'number' ? new Date(r.ts_ms).toISOString() : null,
+		miner: r.miner ?? null,
+		builder: builderDisplayName(r.extra_data ?? r.miner ?? 'unknown'),
+		actual_total_eth: totalEth,
+		actual_priority_eth: numberOrNullFromWei(r.actual_priority_wei),
+		actual_coinbase_eth: numberOrNullFromWei(r.actual_coinbase_wei),
+		shadow_bid_eth: shadowEth,
+		would_have_won: r.would_have_won === undefined || r.would_have_won === null ? null : Boolean(r.would_have_won),
+		tx_count: r.tx_count ?? null
+	};
+}
+
+function numberOrNullFromWei(raw) {
+	const s = ethFromWei(raw);
+	return s === '' ? null : Number(s);
+}
+
+// CSV cell rendering of a projected value: nulls become blank cells,
+// ETH numbers keep the fixed 9-decimal form, booleans are 'true'/'false'.
+function csvValue(key, v) {
+	if (v === null) return '';
+	if (typeof v === 'boolean') return v ? 'true' : 'false';
+	if (key.endsWith('_eth')) return Number(v).toFixed(9);
+	return v;
+}
+
+/**
+ * Pure: turn already-filtered/sorted shadow rows into a CSV string.
+ * Caller owns the I/O, filtering, de-dup and sort so this stays
+ * trivially testable. One header line + one line per row, '\n'
+ * terminated (trailing newline included).
+ */
+export function buildBuilderBidsCsv({ rows }) {
+	if (!Array.isArray(rows)) throw new TypeError('rows: must be an array of shadow snapshots');
+	const lines = [BUILDER_BIDS_CSV_COLUMNS.join(',')];
+	for (const r of rows) {
+		const p = projectBuilderBidRow(r);
+		lines.push(BUILDER_BIDS_CSV_COLUMNS.map((k) => csvCell(csvValue(k, p[k]))).join(','));
+	}
+	return lines.join('\n') + '\n';
+}
+
+/**
+ * Pure: the same projection as the CSV, one JSON object per line —
+ * the "as JSON lines" shape the data-requests board asked for.
+ */
+export function buildBuilderBidsJsonl({ rows }) {
+	if (!Array.isArray(rows)) throw new TypeError('rows: must be an array of shadow snapshots');
+	return rows.map((r) => JSON.stringify(projectBuilderBidRow(r))).join('\n') + (rows.length > 0 ? '\n' : '');
+}
+
+/**
+ * Streaming wrapper: read shadow-blocks.jsonl, filter to the requested
+ * block range (preferred) or trailing time window, de-dup by block
+ * (keeping the row with the largest shadow bid — matches the offline
+ * builder-decision report), sort ascending by block, and serialise as
+ * CSV (default) or JSON lines (?format=jsonl).
+ *
+ * Returns `{ body, meta }` (not a bare string) so callers can stamp
+ * response headers and tests can assert the row count without parsing.
+ */
+export async function getBuilderBidsExport(params = {}) {
+	const shadowPath = params._shadowPath ?? SHADOW_DEFAULT;
+	const format = requireBuilderBidsFormat(params.format);
+	const asOfMs = Date.now();
+
+	let fromBlock = null;
+	let toBlock = null;
+	let cutoffMs = null;
+	let windowMs = null;
+	const byBlockRange = params.from_block != null || params.to_block != null;
+	if (byBlockRange) {
+		fromBlock = requireBlockInt(params.from_block ?? 0, 'from_block');
+		if (params.to_block == null) throw new TypeError('to_block is required when from_block is supplied');
+		toBlock = requireBlockInt(params.to_block, 'to_block');
+		if (toBlock < fromBlock) throw new TypeError('to_block must be >= from_block');
+		if (toBlock - fromBlock > MAX_CSV_BLOCK_SPAN) {
+			throw new TypeError(`block span too large: max ${MAX_CSV_BLOCK_SPAN} blocks per call`);
+		}
+	} else {
+		windowMs = paramBuilderWindowGeneric(params.window_ms, DEFAULT_CSV_WINDOW_MS, MAX_CSV_WINDOW_MS);
+		cutoffMs = asOfMs - windowMs;
+	}
+
+	const meta = {
+		as_of_ms: asOfMs,
+		filter: byBlockRange ? 'block_range' : 'window',
+		from_block: fromBlock,
+		to_block: toBlock,
+		window_ms: windowMs,
+		format,
+		row_count: 0,
+		truncated: false,
+		source_freshness_s: null
+	};
+
+	const serialise = (rows) => (format === 'jsonl'
+		? buildBuilderBidsJsonl({ rows })
+		: buildBuilderBidsCsv({ rows }));
+
+	if (!existsSync(shadowPath)) {
+		return { body: serialise([]), meta };
+	}
+
+	const byBlock = new Map();
+	const stream = createReadStream(shadowPath, { encoding: 'utf8' });
+	const rl = createInterface({ input: stream, crlfDelay: Infinity });
+	for await (const line of rl) {
+		if (!line) continue;
+		let d;
+		try { d = JSON.parse(line); } catch { continue; }
+		if (byBlockRange) {
+			if (typeof d.block !== 'number' || d.block < fromBlock || d.block > toBlock) continue;
+		} else {
+			if (typeof d.ts_ms !== 'number' || d.ts_ms < cutoffMs) continue;
+		}
+		const key = d.block ?? `${d.ts_ms}|${d.miner}`;
+		const existing = byBlock.get(key);
+		// De-dup: keep the row with the larger shadow bid (a restart can
+		// write the same block twice with a stale/empty shadow value).
+		if (!existing || (Number(d.shadow_bid_eth ?? -1) > Number(existing.shadow_bid_eth ?? -1))) {
+			byBlock.set(key, d);
+		}
+	}
+
+	let rows = [...byBlock.values()].sort((a, b) => (a.block ?? 0) - (b.block ?? 0));
+	if (rows.length > MAX_CSV_ROWS) {
+		rows = rows.slice(0, MAX_CSV_ROWS);
+		meta.truncated = true;
+	}
+	meta.row_count = rows.length;
+	meta.source_freshness_s = Math.round((asOfMs - statSync(shadowPath).mtimeMs) / 1000);
+	return { body: serialise(rows), meta };
+}
+
+// Generic clamp shared by the CSV window path (the builder-stats variant
+// has its own different bounds, so this stays a small standalone helper).
+function paramBuilderWindowGeneric(raw, fallbackMs, maxMs) {
+	if (raw === undefined || raw === null || raw === '') return fallbackMs;
+	const n = Number(raw);
+	if (!Number.isFinite(n) || n <= 0) {
+		throw new TypeError(`window_ms: '${raw}' must be a positive number`);
+	}
+	return Math.min(Math.max(n, ONE_HOUR_MS), maxMs);
+}
+
+// ── Free redacted samples of the premium feeds ────────────────────────
+//
+// Conversion funnel: the paid feeds draw thousands of 402 challenges a
+// week but almost no settlements — an agent deciding whether $0.05 is
+// worth it has nothing to judge quality by except prose. Each sample is
+// the REAL feed, computed live from the same code path, with the
+// actionable part redacted: addresses truncated, dollar amounts rounded
+// to one significant figure, the ranked tail and per-market intel
+// withheld. Freshness (`as_of_ms`, live counts) is left intact — that IS
+// the sales pitch. Redaction happens on a deep copy; the paid path is
+// untouched.
+
+export const SAMPLE_OPPORTUNITY_ROWS = 3;
+export const SAMPLE_BUILDER_LIMIT = 3;
+// Samples look at a deliberately shorter window than the paid default
+// (6h vs 24h+) — enough to prove the data is alive, not enough to plan
+// against.
+export const SAMPLE_BUILDER_WINDOW_MS = 6 * ONE_HOUR_MS;
+
+// Round to `sig` significant figures. 0 stays 0; sign is preserved.
+export function roundToSignificant(n, sig = 1) {
+	const v = Number(n);
+	if (!Number.isFinite(v) || v === 0) return 0;
+	const magnitude = Math.floor(Math.log10(Math.abs(v)));
+	const factor = 10 ** (magnitude - sig + 1);
+	return Number((Math.round(v / factor) * factor).toFixed(Math.max(0, sig - 1 - magnitude)));
+}
+
+// '0xabcdef…' — first 10 chars keeps it recognisably an address (and
+// provably real-looking) while useless for acting on.
+export function truncateAddress(addr) {
+	const s = String(addr ?? '');
+	return s.length > 10 ? s.slice(0, 10) + '\u2026' : s;
+}
+
+function redactOpportunityRow(row) {
+	return {
+		borrower: truncateAddress(row.borrower),
+		protocol: row.protocol,
+		health_factor: typeof row.health_factor === 'number' ? Number(row.health_factor.toFixed(2)) : row.health_factor,
+		liquidatable: row.liquidatable,
+		debt_usd: roundToSignificant(row.debt_usd, 1),
+		gross_bonus_usd: roundToSignificant(row.gross_bonus_usd, 1),
+		expected_value_usd: roundToSignificant(row.expected_value_usd, 1),
+		...(row.data_quality ? { data_quality: row.data_quality } : {}),
+		last_observed_ms: row.last_observed_ms
+	};
+}
+
+/**
+ * Free sample of GET /v1/premium/opportunities. Same live computation,
+ * top SAMPLE_OPPORTUNITY_ROWS rows only, redacted. Aggregate counts
+ * (network_status) stay honest so agents can see how much data the
+ * full feed holds right now.
+ */
+export function getPremiumOpportunitiesSample(db) {
+	const full = getPremiumOpportunities(db, { limit: SAMPLE_OPPORTUNITY_ROWS });
+	return {
+		sample: true,
+		as_of_ms: full.as_of_ms,
+		network_status: full.network_status,
+		opportunities: full.opportunities.map(redactOpportunityRow),
+		redaction: {
+			addresses: 'truncated to 10 chars',
+			amounts: 'rounded to 1 significant figure',
+			withheld: ['full ranked list', 'per-market intel', 'our attempt history', 'market_intel rollup']
+		},
+		full_feed: {
+			endpoint: 'GET https://api.seneschal.space/v1/premium/opportunities',
+			how: 'x402 — call it, sign the 402 USDC challenge on Base, retry with X-PAYMENT. Full addresses, exact USD, EV ranking over the whole at-risk book.'
+		}
+	};
+}
+
+/**
+ * Free sample of GET /v1/premium/builder-stats. Fixed short window,
+ * top SAMPLE_BUILDER_LIMIT builders, whole-percent shares and median
+ * bid only — percentile ladders, hourly histogram and the global
+ * distribution are the paid product.
+ */
+export async function getPremiumBuilderStatsSample(params = {}) {
+	const full = await getPremiumBuilderStats({
+		window_ms: SAMPLE_BUILDER_WINDOW_MS,
+		limit: SAMPLE_BUILDER_LIMIT,
+		_shadowPath: params._shadowPath
+	});
+	return {
+		sample: true,
+		as_of_ms: full.as_of_ms,
+		window_ms: full.window_ms,
+		total_slots: full.total_slots,
+		source_freshness_s: full.source_freshness_s ?? null,
+		top_builders: (full.builders ?? []).map((b) => ({
+			builder: b.builder,
+			share_pct: Math.round(b.share_pct),
+			median_bid_eth: roundToSignificant(b.bid_distribution?.median_eth ?? 0, 2)
+		})),
+		redaction: {
+			window: 'sample fixed at 6h (paid default 24h, up to 30d)',
+			withheld: ['p10–p90 bid percentiles', 'hourly histogram', 'global bid distribution', 'full builder list']
+		},
+		full_feed: {
+			endpoint: 'GET https://api.seneschal.space/v1/premium/builder-stats',
+			how: 'x402 — sign the 402 USDC challenge on Base and retry. Answers "what value do I need to land in their bundle?"'
 		}
 	};
 }

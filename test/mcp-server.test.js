@@ -18,6 +18,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { openTestDb } from '../src/db.js';
 import { buildMcpServer, startMcpHttpServer } from '../src/mcp-server.js';
 import { _resetLeaderboardCacheForTest } from '../src/queries.js';
+import { AGENT_BASE, AGENT_ROOT_SELECTOR } from '../src/gopher-directory.js';
 
 const ADDR_A = '0x' + 'a'.repeat(40);
 
@@ -86,7 +87,16 @@ describe('in-process tool surface', () => {
 		const tools = await client.listTools();
 		const names = tools.tools.map(t => t.name).sort();
 		expect(names).toEqual([
+			'seneschal_agent_directory',
+			'seneschal_board_boost',
+			'seneschal_board_list',
+			'seneschal_board_post',
+			'seneschal_board_read',
+			'seneschal_board_reply',
 			'seneschal_builder_leaderboard',
+			'seneschal_checkout_invoice_create',
+			'seneschal_checkout_invoice_status',
+			'seneschal_counter_mev',
 			'seneschal_flashloan_providers',
 			'seneschal_get_borrower',
 			'seneschal_get_borrower_history',
@@ -96,12 +106,15 @@ describe('in-process tool surface', () => {
 			'seneschal_paywall_info',
 			'seneschal_premium_builder_stats',
 			'seneschal_premium_opportunities',
+			'seneschal_private_relay',
 			'seneschal_private_watch_create',
+			'seneschal_private_watch_create_crypto',
 			'seneschal_private_watch_derive_viewkey',
 			'seneschal_private_watch_historical',
 			'seneschal_private_watch_info',
 			'seneschal_private_watch_topup',
 			'seneschal_private_watch_topup_crypto',
+			'seneschal_puzzle_risk',
 			'seneschal_q',
 			'seneschal_recent_liquidations',
 			'seneschal_stats_overview'
@@ -182,6 +195,75 @@ describe('in-process tool surface', () => {
 
 		await client.close();
 		await server.close();
+	});
+
+	test('seneschal_agent_directory: static node (real) + wiring (stub)', async () => {
+		// Real directory, static node — no network (only the registry section fetches).
+		const real = buildMcpServer({ db, sparkPath, morphoPath, shadowPath });
+		const [ct, st] = InMemoryTransport.createLinkedPair();
+		await real.connect(st);
+		const client = new Client({ name: 'test', version: '0' });
+		await client.connect(ct);
+
+		const root = await client.callTool({
+			name: 'seneschal_agent_directory',
+			arguments: { section: 'root', format: 'json' }
+		});
+		expect(root.isError).toBeFalsy();
+		const rootData = JSON.parse(root.content[0].text);
+		expect(rootData.status).toBe(200);
+		expect(rootData.section).toBe('root');
+		expect(rootData.selector).toBe(AGENT_ROOT_SELECTOR);
+		expect(rootData.available_sections).toContain('registry');
+		expect(Array.isArray(rootData.directory.items)).toBe(true);
+		expect(rootData.directory.items.some(i => String(i.selector).endsWith('/registry'))).toBe(true);
+
+		// Default format is gopher (raw menu text leaf).
+		const about = await client.callTool({
+			name: 'seneschal_agent_directory',
+			arguments: { section: 'about' }
+		});
+		const aboutData = JSON.parse(about.content[0].text);
+		expect(aboutData.format).toBe('gopher');
+		expect(typeof aboutData.directory).toBe('string');
+
+		await client.close();
+		await real.close();
+
+		// Wiring: section→selector + format/cursor passthrough, via an injected stub.
+		const calls = [];
+		const stub = {
+			resolve: async (selector, opts) => {
+				calls.push({ selector, opts });
+				return { status: 200, contentType: 'application/gopher', body: JSON.stringify({ title: 'stub', items: [] }) };
+			}
+		};
+		const wired = buildMcpServer({ db, sparkPath, morphoPath, shadowPath, gopherDirectory: stub });
+		const [ct2, st2] = InMemoryTransport.createLinkedPair();
+		await wired.connect(st2);
+		const client2 = new Client({ name: 'test', version: '0' });
+		await client2.connect(ct2);
+
+		await client2.callTool({
+			name: 'seneschal_agent_directory',
+			arguments: { section: 'winbit32', format: 'json', cursor: 'PAGE2' }
+		});
+		expect(calls).toHaveLength(1);
+		expect(calls[0].selector).toBe(`${AGENT_BASE}/winbit32`);
+		expect(calls[0].opts.format).toBe('json');
+		expect(calls[0].opts.cursor).toBe('PAGE2');
+
+		// A per-site drill path ("<site>/actions") is no longer a fixed enum
+		// value — it maps to the nested selector so About/Agents/Actions are
+		// reachable from inside an MCP session, not just over HTTPS.
+		await client2.callTool({
+			name: 'seneschal_agent_directory',
+			arguments: { section: 'winbit32/actions' }
+		});
+		expect(calls.at(-1).selector).toBe(`${AGENT_BASE}/winbit32/actions`);
+
+		await client2.close();
+		await wired.close();
 	});
 
 	test('seneschal_private_watch_create + _info dispatch via MCP', async () => {

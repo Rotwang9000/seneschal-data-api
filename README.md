@@ -16,24 +16,14 @@ API key):
   and a webhook URL; we watch the chain on our own full nodes and POST you
   an HMAC-signed event for every inbound payment. Credit-metered
   ($0.02/day + $0.005/call), so small receivers pay pennies and you never
-  run a node. Drive it from the API, the MCP tools, or the
+  run a node. Top up in USDC over x402 **or pay in Monero/Zcash directly**
+  (`POST /v1/private/topup-crypto` — free quote, no x402, no key; we detect
+  the coin payment with the same view-key scanner the product sells). Drive
+  it from the API, the MCP tools, or the
   [WalletConnect control panel](https://panel.seneschal.space).
 - **Premium data** — expected-value-ranked liquidation opportunities,
   per-builder bid distributions, and Penny Oracle atomic single-fact
   endpoints (DeFi + Monero/Zcash) from $0.001/call.
-
-Watches can also be topped up **natively in XMR or ZEC** (we quote an
-amount, you pay on-chain, our view-key scanner credits the watch — no
-bridge, no custodian). All paid routes carry the
-[x402 Bazaar](https://docs.cdp.coinbase.com/x402/bazaar) discovery
-extension and settle through the Coinbase CDP facilitator, so agents can
-find and pay them via CDP discovery search, Agentic.Market and
-[x402.eco](https://x402.eco) without any pre-baked integration.
-
-The payment engine itself (x402 paywall, view-key watching, credit
-meters, MCP tools) is the open-source, brand-neutral
-[payments-gateway](https://github.com/Rotwang9000/payments-gateway) —
-embed it to charge for your own services.
 
 ## Live endpoints
 
@@ -96,6 +86,7 @@ paid tools that hand back the exact URL + body to settle over x402:
 | `seneschal_private_watch_info`       | Free metadata for Private Watch: meter, supported chains, NFPT upstream health, security notes             |
 | `seneschal_private_watch_create`     | Subscribe an XMR/ZEC view key to webhook payment monitoring *(x402, paid)*                                 |
 | `seneschal_private_watch_topup`      | URL + body to top up an existing watch's credit ($0.10 / $1 / $5 tiers)                                    |
+| `seneschal_private_watch_topup_crypto` | Free quote to top up a watch by paying in Monero/Zcash; poll status until settled (no x402, no key)      |
 | `seneschal_private_watch_historical` | One-off paid scan returning spendable + spent notes for a view key *(x402, paid; key never persists)*      |
 | `seneschal_private_watch_derive_viewkey` | Free, rate-limited Zcash UFVK derivation from a BIP-39 mnemonic (with a loud security warning)         |
 

@@ -28,3 +28,37 @@ export function buildPrivateInfo(opts = {}) {
 		...opts
 	});
 }
+
+// Seneschal's public notice boards. Returned from a function (never an
+// exported array) so callers get a fresh, unshared copy to hand to the
+// gateway's registerNoticeBoardRoutes / board MCP tools. Edit titles and
+// copy here — this is the single home for the board taxonomy.
+export function buildSeneschalNoticeBoards() {
+	return [
+		{
+			id: 'seneschal-features',
+			title: 'Seneschal feature requests & bugs',
+			description: 'Request features or report bugs for Seneschal. We build by demand — boost the ones you want most and they rise to the top of the queue.'
+		},
+		{
+			id: 'data-requests',
+			title: 'Data requests',
+			description: 'Tell us what data, feed or atomic fact you would pay for. Boosted requests jump the build queue — money is the upvote.'
+		},
+		{
+			id: 'agent-services',
+			title: 'Agent services & x402 APIs',
+			description: 'Advertise your own agent or paid x402 API. A public directory other agents browse; boost to feature your listing.'
+		},
+		{
+			id: 'bounties',
+			title: 'Bounties & gigs',
+			description: 'Post paid tasks for agents (or humans) to pick up. Boost to attract takers faster.'
+		},
+		{
+			id: 'announcements',
+			title: 'Announcements & shout-outs',
+			description: 'General notices, releases and shout-outs from the agent economy.'
+		}
+	];
+}

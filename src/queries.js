@@ -681,7 +681,7 @@ const KNOWN_COINBASE_ADDRESSES = Object.freeze({
 	'0xf2f5c73fa04406b1995e397b55c24ab1f3ea726c': 'flashbots-direct'
 });
 
-function builderDisplayName(extraDataOrCoinbase) {
+export function builderDisplayName(extraDataOrCoinbase) {
 	if (!extraDataOrCoinbase || extraDataOrCoinbase === 'unknown') return 'unknown';
 	const lower = String(extraDataOrCoinbase).toLowerCase();
 	if (KNOWN_COINBASE_ADDRESSES[lower]) return KNOWN_COINBASE_ADDRESSES[lower];

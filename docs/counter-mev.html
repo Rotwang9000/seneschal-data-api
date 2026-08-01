@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Seneschal — Counter-MEV / Approval-Risk Feed</title>
+<meta name="description" content="Live approval-risk and honeypot intelligence for MEV searchers and bot operators: malicious approval-harvesting spenders (the JaredFromSubway $7.5M pattern), fake fWETH/fUSDC honeypot tokens, and bleeding bots — risk-scored, free summary + x402 premium feed.">
+<link rel="preconnect" href="https://api.seneschal.space">
+<link rel="preconnect" href="https://cdn.jsdelivr.net">
+<style>
+:root {
+	color-scheme: dark;
+	--bg:        #0d1117;
+	--panel:     #161b22;
+	--panel-2:   #1c2129;
+	--border:    #30363d;
+	--fg:        #e6edf3;
+	--muted:     #8b949e;
+	--accent:    #58a6ff;
+	--accent-2:  #79c0ff;
+	--good:      #3fb950;
+	--warn:      #d29922;
+	--bad:       #f85149;
+	--crit:      #f85149;
+	--high:      #ff7b72;
+	--med:       #d29922;
+	--low:       #3fb950;
+	--mono:      ui-monospace, "JetBrains Mono", Consolas, "Liberation Mono", monospace;
+}
+* { box-sizing: border-box }
+html, body { margin: 0; background: var(--bg); color: var(--fg) }
+body {
+	font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+	min-height: 100vh;
+	padding: 1.5em 1em 4em;
+}
+main { max-width: 1180px; margin: 0 auto }
+a { color: var(--accent); text-decoration: none }
+a:hover { text-decoration: underline }
+code, .mono { font-family: var(--mono); font-size: 0.92em }
+pre { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 0.9em 1em; overflow: auto; font-family: var(--mono); font-size: 0.85em; line-height: 1.45 }
+
+header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 1em; margin-bottom: 1.2em }
+header h1 { margin: 0; font-size: 1.4em; font-weight: 600 }
+header .sub { color: var(--muted); margin-top: .2em; font-size: 0.95em }
+header nav { display: flex; gap: 1em; font-size: 0.9em; flex-wrap: wrap }
+header nav a { color: var(--muted) }
+#refresh-status { color: var(--muted); font-size: 0.8em; font-family: var(--mono); white-space: nowrap }
+#refresh-status .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin-right: 0.4em; vertical-align: 1px }
+#refresh-status.loading .dot { background: var(--warn); animation: pulse 0.8s ease-in-out infinite alternate }
+#refresh-status.error .dot { background: var(--bad) }
+@keyframes pulse { from { opacity: .3 } to { opacity: 1 } }
+
+.intro { background: linear-gradient(180deg, rgba(248,81,73,0.08), rgba(248,81,73,0.0)); border: 1px solid var(--border); border-left: 3px solid var(--bad); border-radius: 8px; padding: 1.1em 1.2em; margin-bottom: 1.2em }
+.intro h2 { margin: 0 0 .4em; font-size: 1.05em; color: var(--fg) }
+.intro p { margin: 0.4em 0; color: var(--muted) }
+.intro strong { color: var(--fg) }
+
+.grid { display: grid; gap: 1em; grid-template-columns: repeat(12, minmax(0, 1fr)) }
+.kpi-strip { display: grid; gap: 1em; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); margin-bottom: 1em }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 1.1em 1.2em; min-width: 0 }
+.panel h2 { margin: 0 0 .8em; font-size: 0.85em; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted) }
+.panel.span-4 { grid-column: span 4 }
+.panel.span-5 { grid-column: span 5 }
+.panel.span-6 { grid-column: span 6 }
+.panel.span-7 { grid-column: span 7 }
+.panel.span-8 { grid-column: span 8 }
+.panel.span-12 { grid-column: span 12 }
+@media (max-width: 900px) {
+	.panel.span-4, .panel.span-5 { grid-column: span 6 }
+	.panel.span-6, .panel.span-7, .panel.span-8 { grid-column: span 12 }
+}
+@media (max-width: 540px) {
+	.panel.span-4, .panel.span-5, .panel.span-6 { grid-column: span 12 }
+}
+
+.kpi-value { font: 600 1.8em/1.1 var(--mono); color: var(--fg); margin: 0.1em 0 0.15em; word-break: break-word }
+.kpi-sub { color: var(--muted); font-size: 0.85em }
+.kpi-value.bad  { color: var(--bad) }
+.kpi-value.warn { color: var(--warn) }
+.kpi-value.good { color: var(--good) }
+
+table { width: 100%; border-collapse: collapse; font-size: 0.9em }
+th, td { padding: 0.45em 0.6em; text-align: left }
+th { font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--border); font-size: 0.82em; text-transform: uppercase; letter-spacing: 0.03em }
+tbody tr:hover { background: var(--panel-2) }
+td .addr { font-family: var(--mono); font-size: 0.92em; color: var(--accent) }
+td.num { font-family: var(--mono); text-align: right }
+.badge { display: inline-block; padding: 0.05em 0.5em; border-radius: 3px; font-family: var(--mono); font-size: 0.85em; font-weight: 600 }
+.badge.critical { background: rgba(248,81,73,.18); color: var(--crit) }
+.badge.high { background: rgba(255,123,114,.18); color: var(--high) }
+.badge.medium { background: rgba(210,153,34,.18); color: var(--med) }
+.badge.low { background: rgba(63,185,80,.18); color: var(--low) }
+.flag-pill { display: inline-block; padding: 0.02em 0.4em; border-radius: 3px; background: var(--panel-2); border: 1px solid var(--border); font-size: 0.76em; color: var(--muted); margin: 0 0.2em 0.2em 0; font-family: var(--mono) }
+
+.chart-box { position: relative; height: 260px }
+.lead-line { color: var(--muted); margin: 0 0 0.9em; font-size: 0.92em }
+.cta { background: linear-gradient(180deg, rgba(88,166,255,0.10), rgba(88,166,255,0.0)); border: 1px solid var(--border); border-left: 3px solid var(--accent) }
+.cta .price { font: 600 1.4em var(--mono); color: var(--accent-2) }
+.two-col { display: grid; gap: 1.2em; grid-template-columns: 1fr 1fr }
+@media (max-width: 760px) { .two-col { grid-template-columns: 1fr } }
+ul.why { margin: 0.4em 0 0; padding-left: 1.2em; color: var(--muted) }
+ul.why li { margin: 0.35em 0 }
+ul.why strong { color: var(--fg) }
+
+footer { margin-top: 2em; color: var(--muted); font-size: 0.85em; text-align: center }
+footer a { color: var(--muted) }
+.error-banner { background: rgba(248,81,73,.15); border: 1px solid var(--bad); color: var(--bad); padding: .6em 1em; border-radius: 6px; margin-bottom: 1em; display: none }
+.error-banner.visible { display: block }
+.stale-banner { background: rgba(210,153,34,.15); border: 1px solid var(--warn); color: var(--warn); padding: .6em 1em; border-radius: 6px; margin-bottom: 1em; display: none }
+.stale-banner.visible { display: block }
+.stale-note { color: var(--muted); font-size: 0.8em; font-family: var(--mono) }
+.stale-note.fresh { color: var(--good) }
+.stale-note.stale { color: var(--warn); font-weight: 600 }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+	<div>
+		<h1>Counter-MEV — Approval-Risk &amp; Honeypot Feed</h1>
+		<div class="sub">
+			Defensive intelligence for searchers and bot operators, from the
+			<a href="https://api.seneschal.space">Seneschal data API</a>.
+			Auto-refresh every 60 s. <span id="freshness" class="stale-note"></span>
+		</div>
+	</div>
+	<nav>
+		<a href="https://seneschal.space/">Home</a>
+		<a href="https://stats.seneschal.space/">Stats</a>
+		<a href="https://board.seneschal.space/">Board</a>
+		<a href="https://docs.seneschal.space/">Docs</a>
+		<a href="https://api.seneschal.space/v1/counter-mev/summary">Raw JSON</a>
+	</nav>
+</header>
+
+<div id="error-banner" class="error-banner"></div>
+<div id="stale-banner" class="stale-banner"></div>
+
+<section class="intro">
+	<h2>Why this feed exists</h2>
+	<p>
+		In December 2025 a top sandwich bot (<strong>JaredFromSubway</strong>) was
+		drained of <strong>~$7.5M</strong> — not by a clever contract exploit, but
+		by <strong>standard ERC-20 approvals</strong>. The bot had granted spending
+		allowances to addresses it shouldn't have, and a <code>transferFrom</code>
+		swept it clean. Honeypot &amp; fake-wrapper tokens (fWETH, fUSDC) run the
+		same play in reverse: they bait automated buyers into positions they can
+		never profitably exit.
+	</p>
+	<p>
+		This feed is the early-warning system: we run the scanners against mainnet
+		and publish, risk-scored, <strong>who is harvesting approvals</strong>,
+		<strong>which tokens are honeypots</strong>, and <strong>which bots are
+		bleeding gas</strong>. Screen an address before you approve it; avoid the
+		bait; and find the competitors quietly losing money.
+	</p>
+</section>
+
+<div class="kpi-strip">
+	<div class="panel">
+		<h2>Malicious spenders</h2>
+		<div id="kpi-spenders" class="kpi-value">—</div>
+		<div class="kpi-sub" id="kpi-spenders-sub">approval-harvesting contracts</div>
+	</div>
+	<div class="panel">
+		<h2>Honeypot / bait tokens</h2>
+		<div id="kpi-tokens" class="kpi-value">—</div>
+		<div class="kpi-sub" id="kpi-tokens-sub">lookalikes &amp; fee-on-transfer traps</div>
+	</div>
+	<div class="panel">
+		<h2>Dangling approvals at risk</h2>
+		<div id="kpi-approvals" class="kpi-value">—</div>
+		<div class="kpi-sub" id="kpi-approvals-sub">live grants to flagged spenders</div>
+	</div>
+	<div class="panel">
+		<h2>Gas bled by bots</h2>
+		<div id="kpi-bleed" class="kpi-value">—</div>
+		<div class="kpi-sub" id="kpi-bleed-sub">failed-swap gas in the window</div>
+	</div>
+</div>
+
+<div class="grid">
+
+	<div class="panel span-7">
+		<h2>Risk distribution by category</h2>
+		<p class="lead-line">How many flagged entries sit in each severity band. Critical = a confirmed sweeping drainer or a strong honeypot tell.</p>
+		<div class="chart-box"><canvas id="chart-risk"></canvas></div>
+	</div>
+	<div class="panel span-5">
+		<h2>Top bleeding bots <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--muted)">— gas burned on failed swaps</span></h2>
+		<p class="lead-line">Competitors losing money on reverted swaps. Leads, not threats.</p>
+		<div class="chart-box"><canvas id="chart-bleed"></canvas></div>
+	</div>
+
+	<div class="panel span-7">
+		<h2>Most dangerous spenders <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--muted)">— free teaser</span></h2>
+		<div style="overflow:auto">
+		<table>
+			<thead><tr><th>Spender</th><th class="num">Score</th><th>Band</th><th class="num">Victims</th><th>Top signal</th></tr></thead>
+			<tbody id="spenders-rows"><tr><td colspan="5" style="color:var(--muted);text-align:center;padding:1em">loading…</td></tr></tbody>
+		</table>
+		</div>
+	</div>
+	<div class="panel span-5">
+		<h2>Honeypot / bait tokens <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--muted)">— free teaser</span></h2>
+		<div style="overflow:auto">
+		<table>
+			<thead><tr><th>Token</th><th>Symbol</th><th class="num">Score</th><th>Top signal</th></tr></thead>
+			<tbody id="tokens-rows"><tr><td colspan="4" style="color:var(--muted);text-align:center;padding:1em">loading…</td></tr></tbody>
+		</table>
+		</div>
+	</div>
+
+	<!-- Premium CTA -->
+	<div class="panel span-12 cta">
+		<h2>Unlock the full feed</h2>
+		<p class="lead-line">
+			This page shows free aggregates + a 3-row teaser per category. The
+			<strong>uncapped, fully-annotated set</strong> — every flagged spender with
+			its victim set and sample sweep tx, every honeypot token with its flags,
+			and every live dangling approval — is one x402 micropayment away.
+		</p>
+		<div class="two-col">
+			<div>
+				<div class="price" id="cta-price">$0.05 / call</div>
+				<div class="kpi-sub" id="cta-network">USDC on Base · no account, no API key</div>
+				<p class="kpi-sub" style="margin-top:0.8em">Pay-per-call over the <a href="https://docs.x402.org" target="_blank" rel="noopener">x402</a> protocol. Compatible clients (e.g. <code>@x402/fetch</code>) sign + retry automatically.</p>
+			</div>
+			<div>
+				<strong style="font-size:0.9em">Premium endpoint</strong>
+				<pre>GET /v1/premium/counter-mev
+  ?category=spenders|tokens|approvals|bleeding_bots
+  &amp;min_score=70        # 0..100
+  &amp;limit=500           # max 1000</pre>
+			</div>
+		</div>
+	</div>
+
+	<!-- How to use -->
+	<div class="panel span-6">
+		<h2>How to use it</h2>
+		<p class="lead-line"><strong>1. Free summary</strong> — counts, distribution + teasers:</p>
+		<pre>curl https://api.seneschal.space/v1/counter-mev/summary</pre>
+		<p class="lead-line"><strong>2. Premium feed</strong> — full risk-scored set (x402):</p>
+		<pre>import { wrapFetchWithPayment } from '@x402/fetch';
+const f = wrapFetchWithPayment(fetch, wallet);
+const r = await f(
+  'https://api.seneschal.space/v1/premium/counter-mev?min_score=80'
+);
+const { malicious_spenders, risky_tokens } = await r.json();</pre>
+		<p class="lead-line"><strong>3. MCP</strong> — for AI agents (Claude/Cursor):</p>
+		<pre>tool: seneschal_counter_mev
+  { "view": "detail", "category": "spenders", "min_score": 80 }
+  { "address": "0xSPENDER" }   # single-address risk lookup</pre>
+	</div>
+
+	<!-- Why you'd want it -->
+	<div class="panel span-6">
+		<h2>Who pays for this &amp; why</h2>
+		<ul class="why">
+			<li><strong>Bot operators</strong> — screen any spender before granting an approval, and audit your own live allowances against the flagged set. Don't be the next Jared.</li>
+			<li><strong>Sandwich / arb searchers</strong> — drop honeypot &amp; fee-on-transfer tokens from your target set before you simulate, not after you're stuck in an unsellable bag.</li>
+			<li><strong>Wallets &amp; security tools</strong> — a cheap, pay-per-call <code>is-this-spender-a-drainer?</code> oracle for approval-time warnings.</li>
+			<li><strong>Anyone hunting MEV</strong> — the bleeding-bots leaderboard shows which competitors are losing gas, where, and why.</li>
+		</ul>
+		<p class="kpi-sub" style="margin-top:1em">
+			Every row ships its own <code>risk_factors</code> (the per-flag score
+			breakdown) so you can audit the call, not trust a black box. Heuristic —
+			always verify on-chain before acting.
+		</p>
+	</div>
+
+</div>
+
+<footer>
+	<p>
+		Built from the bot's own mainnet scanners (<code>swap-bot-forensics</code> +
+		approval-harvest detection). Free tier has no auth, no API key, no rate limit
+		beyond DoS protection.
+	</p>
+	<p>
+		<span id="refresh-status"><span class="dot"></span><span id="last-update">loading…</span></span>
+		&nbsp;·&nbsp;
+		<a href="https://github.com/Rotwang9000/seneschal-data-api">Source on GitHub</a>
+	</p>
+</footer>
+
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script>
+const API_BASE = 'https://api.seneschal.space';
+const REFRESH_MS = 60_000;
+const BAND_COLOURS = { critical: '#f85149', high: '#ff7b72', medium: '#d29922', low: '#3fb950' };
+Chart.defaults.color = '#8b949e';
+Chart.defaults.borderColor = 'rgba(139,148,158,0.18)';
+Chart.defaults.font.family = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
+
+const fmtNum = n => n == null ? '—' : Number(n).toLocaleString('en-GB');
+const fmtUSD = n => {
+	if (n == null) return '—';
+	if (Math.abs(n) >= 1e6) return '$' + (n / 1e6).toFixed(2) + 'M';
+	if (Math.abs(n) >= 1e3) return '$' + (n / 1e3).toFixed(1) + 'k';
+	return '$' + Number(n).toFixed(2);
+};
+const fmtAddr = a => a ? a.slice(0, 6) + '…' + a.slice(-4) : '—';
+const etherscanAddr = a => `https://etherscan.io/address/${a}`;
+const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtDur = s => {
+	if (s == null) return '?';
+	if (s < 60) return `${Math.round(s)}s`;
+	if (s < 3600) return `${Math.floor(s / 60)}m`;
+	if (s < 86400) return `${Math.floor(s / 3600)}h`;
+	return `${Math.floor(s / 86400)}d`;
+};
+
+let chartRisk = null, chartBleed = null;
+
+function setStatus(state, text) {
+	document.getElementById('refresh-status').className = state;
+	document.getElementById('last-update').textContent = text;
+}
+function showError(msg) { const b = document.getElementById('error-banner'); b.textContent = msg; b.classList.add('visible'); }
+function clearError() { document.getElementById('error-banner').classList.remove('visible'); }
+function showStale(msg) { const b = document.getElementById('stale-banner'); b.textContent = msg; b.classList.add('visible'); }
+function clearStale() { document.getElementById('stale-banner').classList.remove('visible'); }
+
+// Render the freshness badge + stale banner from the API's freshness object.
+// A per-call paid feed must say loudly when the producer has died rather than
+// silently serving stale intel.
+function renderFreshness(d) {
+	const el = document.getElementById('freshness');
+	const f = d.freshness || {};
+	const win = d.block_window;
+	const winTxt = win && win.from_block != null ? ` · blocks ${fmtNum(win.from_block)}–${fmtNum(win.to_block)}` : '';
+	if (f.age_s == null) { el.className = 'stale-note'; el.textContent = d.present === false ? '' : 'snapshot age unknown'; clearStale(); return; }
+	if (f.stale) {
+		el.className = 'stale-note stale';
+		el.textContent = `⚠ STALE — snapshot ${fmtDur(f.age_s)} old (expected ≤ ${fmtDur(f.stale_after_s)})${winTxt}`;
+		showStale(`⚠ This snapshot is ${fmtDur(f.age_s)} old — older than the ${fmtDur(f.stale_after_s)} freshness budget. The producer may have stalled; treat the figures below as out of date until it recovers.`);
+	} else {
+		el.className = 'stale-note fresh';
+		el.textContent = `snapshot ${fmtDur(f.age_s)} old${winTxt}`;
+		clearStale();
+	}
+}
+
+function renderKpis(d) {
+	const t = d.totals ?? {};
+	const spenders = t.malicious_spenders ?? 0;
+	const elS = document.getElementById('kpi-spenders');
+	elS.textContent = fmtNum(spenders);
+	elS.className = 'kpi-value ' + (spenders > 0 ? 'bad' : 'good');
+	const crit = d.risk_distribution?.malicious_spenders?.critical ?? 0;
+	document.getElementById('kpi-spenders-sub').textContent = crit > 0 ? `${crit} rated CRITICAL` : 'approval-harvesting contracts';
+
+	document.getElementById('kpi-tokens').textContent = fmtNum(t.risky_tokens ?? 0);
+	document.getElementById('kpi-approvals').textContent = fmtNum(t.dangling_approvals ?? 0);
+	const elA = document.getElementById('kpi-approvals');
+	elA.className = 'kpi-value ' + ((t.dangling_approvals ?? 0) > 0 ? 'warn' : '');
+
+	const bleed = t.gas_bleed_usd ?? 0;
+	document.getElementById('kpi-bleed').textContent = fmtUSD(bleed);
+	document.getElementById('kpi-bleed-sub').textContent = `${fmtNum(t.bleeding_bots ?? 0)} bots · ${(t.gas_bleed_eth ?? 0).toFixed(3)} ETH`;
+}
+
+function renderRiskChart(d) {
+	const dist = d.risk_distribution ?? {};
+	const cats = [['malicious_spenders', 'Spenders'], ['risky_tokens', 'Tokens'], ['dangling_approvals', 'Approvals']];
+	const bands = ['critical', 'high', 'medium', 'low'];
+	const labels = cats.map(c => c[1]);
+	const datasets = bands.map(band => ({
+		label: band[0].toUpperCase() + band.slice(1),
+		data: cats.map(c => (dist[c[0]] ?? {})[band] ?? 0),
+		backgroundColor: BAND_COLOURS[band],
+		borderRadius: 3,
+		stack: 'risk'
+	}));
+	const cfg = {
+		type: 'bar',
+		data: { labels, datasets },
+		options: {
+			responsive: true, maintainAspectRatio: false,
+			scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, beginAtZero: true, ticks: { precision: 0 } } },
+			plugins: { legend: { labels: { boxWidth: 12 } } }
+		}
+	};
+	if (chartRisk) { chartRisk.data = cfg.data; chartRisk.update(); } else chartRisk = new Chart(document.getElementById('chart-risk'), cfg);
+}
+
+function renderBleedChart(d) {
+	const bots = d.top?.bleeding_bots ?? [];
+	const labels = bots.map(b => fmtAddr(b.addr));
+	const values = bots.map(b => b.gas_burned_usd);
+	const cfg = {
+		type: 'bar',
+		data: { labels, datasets: [{ label: 'Gas burned (USD)', data: values, backgroundColor: '#bc8cff', borderRadius: 3 }] },
+		options: {
+			indexAxis: 'y',
+			responsive: true, maintainAspectRatio: false,
+			plugins: { legend: { display: false }, tooltip: { callbacks: { label: ctx => fmtUSD(ctx.parsed.x) } } },
+			scales: { x: { beginAtZero: true, ticks: { callback: v => fmtUSD(v) } }, y: { grid: { display: false } } }
+		}
+	};
+	if (chartBleed) { chartBleed.data = cfg.data; chartBleed.update(); } else chartBleed = new Chart(document.getElementById('chart-bleed'), cfg);
+}
+
+function renderSpenders(d) {
+	const rows = d.top?.malicious_spenders ?? [];
+	const tbody = document.getElementById('spenders-rows');
+	if (!rows.length) { tbody.innerHTML = '<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:1em">none flagged in the current window</td></tr>'; return; }
+	tbody.innerHTML = rows.map(s => `
+		<tr>
+			<td><a class="addr" href="${etherscanAddr(s.address)}" target="_blank" rel="noopener">${fmtAddr(s.address)}</a></td>
+			<td class="num">${s.risk_score ?? '—'}</td>
+			<td><span class="badge ${s.risk_band}">${(s.risk_band || '').toUpperCase()}</span></td>
+			<td class="num">${fmtNum(s.distinct_victims)}</td>
+			<td>${s.top_flag ? `<span class="flag-pill">${escapeHtml(s.top_flag)}</span>` : '—'}</td>
+		</tr>
+	`).join('');
+}
+
+function renderTokens(d) {
+	const rows = d.top?.risky_tokens ?? [];
+	const tbody = document.getElementById('tokens-rows');
+	if (!rows.length) { tbody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:1em">none flagged in the current window</td></tr>'; return; }
+	tbody.innerHTML = rows.map(t => `
+		<tr>
+			<td><a class="addr" href="${etherscanAddr(t.address)}" target="_blank" rel="noopener">${fmtAddr(t.address)}</a></td>
+			<td>${escapeHtml(t.symbol || '?')}</td>
+			<td class="num"><span class="badge ${t.risk_band}">${t.risk_score ?? '—'}</span></td>
+			<td>${t.top_flag ? `<span class="flag-pill">${escapeHtml(t.top_flag)}</span>` : '—'}</td>
+		</tr>
+	`).join('');
+}
+
+async function refreshPaywall() {
+	try {
+		const r = await fetch(`${API_BASE}/v1/paywall`, { headers: { accept: 'application/json' } });
+		if (!r.ok) return;
+		const p = await r.json();
+		if (!p || p.enabled === false) return;
+		const route = (p.routes || []).find(x => x.endpoint && x.endpoint.includes('/v1/premium/counter-mev'));
+		const price = route?.price || p.routes?.[0]?.price || '$0.05';
+		document.getElementById('cta-price').textContent = `${price} / call`;
+		const net = (p.network || 'eip155:8453').replace('eip155:8453', 'Base mainnet');
+		document.getElementById('cta-network').textContent = `USDC on ${net} · no account, no API key`;
+	} catch { /* leave defaults */ }
+}
+
+async function refresh() {
+	setStatus('loading', 'refreshing…');
+	try {
+		const r = await fetch(`${API_BASE}/v1/counter-mev/summary`, { headers: { accept: 'application/json' } });
+		if (!r.ok) throw new Error(`HTTP ${r.status}`);
+		const d = await r.json();
+		if (d.present === false) {
+			showError('No counter-MEV snapshot published yet. The producer (scripts/counter-mev-scan.js) has not run on this host.');
+		} else {
+			clearError();
+		}
+		renderKpis(d);
+		renderRiskChart(d);
+		renderBleedChart(d);
+		renderSpenders(d);
+		renderTokens(d);
+		renderFreshness(d);
+		const ts = new Date(d.as_of_ms || Date.now());
+		setStatus('', `updated ${ts.toLocaleTimeString()}`);
+	} catch (e) {
+		setStatus('error', `error: ${e.message}`);
+		showError(`Could not load the feed: ${e.message}. Retrying in 60s.`);
+		clearStale();
+	}
+}
+
+refresh();
+refreshPaywall();
+setInterval(refresh, REFRESH_MS);
+</script>
+</body>
+</html>

@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZEC Ironwood Migration Tracker — live value pools &amp; migration %</title>
+<meta name="description" content="Live Zcash NU6.3 'Ironwood' migration tracker: every ZEC value pool (transparent, sprout, sapling, orchard, ironwood, lockbox), shielded share and the Orchard→Ironwood migration percentage, straight from a Seneschal-operated zebra full node. Free JSON API, 15-minute history series and $0.001 agent-priced facts.">
+<link rel="canonical" href="https://ironwood.seneschal.space/">
+<!-- Same data, machine-shaped: agents should prefer the JSON API over scraping this page. -->
+<link rel="alternate" type="application/json" href="https://api.seneschal.space/v1/zec/ironwood" title="Ironwood tracker (free JSON)">
+<link rel="preconnect" href="https://api.seneschal.space">
+<link rel="preconnect" href="https://cdn.jsdelivr.net">
+<script type="application/ld+json">
+{
+	"@context": "https://schema.org",
+	"@type": "Dataset",
+	"name": "Zcash Ironwood (NU6.3) migration tracker",
+	"description": "Live ZEC value-pool balances and Orchard→Ironwood migration percentage from a Seneschal-operated zebra full node, with a 15-minute historical series recorded since 2026-07-04.",
+	"url": "https://ironwood.seneschal.space/",
+	"license": "https://creativecommons.org/licenses/by/4.0/",
+	"creator": { "@type": "Organization", "name": "Seneschal", "url": "https://seneschal.space" },
+	"distribution": [
+		{ "@type": "DataDownload", "encodingFormat": "application/json", "contentUrl": "https://api.seneschal.space/v1/zec/ironwood" },
+		{ "@type": "DataDownload", "encodingFormat": "application/json", "contentUrl": "https://api.seneschal.space/v1/zec/ironwood/history" }
+	],
+	"temporalCoverage": "2026-07-04/..",
+	"keywords": ["Zcash", "ZEC", "Ironwood", "NU6.3", "ZIP-229", "shielded pool", "turnstile", "migration"]
+}
+</script>
+<style>
+:root {
+	color-scheme: dark;
+	--bg:        #0d1117;
+	--panel:     #161b22;
+	--panel-2:   #1c2129;
+	--border:    #30363d;
+	--fg:        #e6edf3;
+	--muted:     #8b949e;
+	--accent:    #58a6ff;
+	--accent-2:  #79c0ff;
+	--good:      #3fb950;
+	--warn:      #d29922;
+	--bad:       #f85149;
+	--iron:      #3fb950;
+	--orch:      #58a6ff;
+	--sap:       #a371f7;
+	--spr:       #d29922;
+	--transp:    #8b949e;
+	--lock:      #6e7681;
+	--mono:      ui-monospace, "JetBrains Mono", Consolas, "Liberation Mono", monospace;
+}
+* { box-sizing: border-box }
+html, body { margin: 0; background: var(--bg); color: var(--fg) }
+body {
+	font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+	min-height: 100vh;
+	padding: 1.5em 1em 4em;
+}
+main { max-width: 1180px; margin: 0 auto }
+a { color: var(--accent); text-decoration: none }
+a:hover { text-decoration: underline }
+code, .mono { font-family: var(--mono); font-size: 0.92em }
+pre { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 0.9em 1em; overflow: auto; font-family: var(--mono); font-size: 0.85em; line-height: 1.45 }
+
+header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 1em; margin-bottom: 1.2em }
+header h1 { margin: 0; font-size: 1.4em; font-weight: 600 }
+header .sub { color: var(--muted); margin-top: .2em; font-size: 0.95em }
+header nav { display: flex; gap: 1em; font-size: 0.9em; flex-wrap: wrap }
+header nav a { color: var(--muted) }
+#refresh-status { color: var(--muted); font-size: 0.8em; font-family: var(--mono); white-space: nowrap }
+#refresh-status .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin-right: 0.4em; vertical-align: 1px }
+#refresh-status.loading .dot { background: var(--warn); animation: pulse 0.8s ease-in-out infinite alternate }
+#refresh-status.error .dot { background: var(--bad) }
+@keyframes pulse { from { opacity: .3 } to { opacity: 1 } }
+
+.intro { background: linear-gradient(180deg, rgba(63,185,80,0.08), rgba(63,185,80,0.0)); border: 1px solid var(--border); border-left: 3px solid var(--iron); border-radius: 8px; padding: 1.1em 1.2em; margin-bottom: 1.2em }
+.intro h2 { margin: 0 0 .4em; font-size: 1.05em; color: var(--fg) }
+.intro p { margin: 0.4em 0; color: var(--muted) }
+.intro strong { color: var(--fg) }
+
+.grid { display: grid; gap: 1em; grid-template-columns: repeat(12, minmax(0, 1fr)) }
+.kpi-strip { display: grid; gap: 1em; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); margin-bottom: 1em }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 1.1em 1.2em; min-width: 0 }
+.panel h2 { margin: 0 0 .8em; font-size: 0.85em; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted) }
+.panel.span-5 { grid-column: span 5 }
+.panel.span-6 { grid-column: span 6 }
+.panel.span-7 { grid-column: span 7 }
+.panel.span-12 { grid-column: span 12 }
+@media (max-width: 900px) {
+	.panel.span-5 { grid-column: span 6 }
+	.panel.span-6, .panel.span-7 { grid-column: span 12 }
+}
+@media (max-width: 540px) {
+	.panel.span-5, .panel.span-6 { grid-column: span 12 }
+}
+
+.kpi-value { font: 600 1.8em/1.1 var(--mono); color: var(--fg); margin: 0.1em 0 0.15em; word-break: break-word }
+.kpi-sub { color: var(--muted); font-size: 0.85em }
+.kpi-value.good { color: var(--good) }
+.kpi-value.warn { color: var(--warn) }
+.kpi-value.accent { color: var(--accent-2) }
+
+.chart-box { position: relative; height: 280px }
+.lead-line { color: var(--muted); margin: 0 0 0.9em; font-size: 0.92em }
+.cta { background: linear-gradient(180deg, rgba(88,166,255,0.10), rgba(88,166,255,0.0)); border: 1px solid var(--border); border-left: 3px solid var(--accent) }
+.two-col { display: grid; gap: 1.2em; grid-template-columns: 1fr 1fr }
+@media (max-width: 760px) { .two-col { grid-template-columns: 1fr } }
+ul.why { margin: 0.4em 0 0; padding-left: 1.2em; color: var(--muted) }
+ul.why li { margin: 0.35em 0 }
+ul.why strong { color: var(--fg) }
+dl.dates { margin: 0; font-size: 0.92em }
+dl.dates dt { color: var(--fg); font-weight: 600; margin-top: 0.6em }
+dl.dates dd { margin: 0.1em 0 0 0; color: var(--muted) }
+
+footer { margin-top: 2em; color: var(--muted); font-size: 0.85em; text-align: center }
+footer a { color: var(--muted) }
+.error-banner { background: rgba(248,81,73,.15); border: 1px solid var(--bad); color: var(--bad); padding: .6em 1em; border-radius: 6px; margin-bottom: 1em; display: none }
+.error-banner.visible { display: block }
+.pool-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 0.45em; vertical-align: -1px }
+table { width: 100%; border-collapse: collapse; font-size: 0.9em }
+th, td { padding: 0.45em 0.6em; text-align: left }
+th { font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--border); font-size: 0.82em; text-transform: uppercase; letter-spacing: 0.03em }
+td.num { font-family: var(--mono); text-align: right }
+tbody tr:hover { background: var(--panel-2) }
+</style>
+</head>
+<body>
+<!--
+	AGENTS / LLMs: don't scrape this page — the same data is served as JSON:
+	  GET https://api.seneschal.space/v1/zec/ironwood            (free, cached 60s: pools + migration % + context)
+	  GET https://api.seneschal.space/v1/zec/ironwood/history    (free: 15-min series, ?window_ms=&max_points=)
+	  GET https://api.seneschal.space/v1/q/zec/pools             ($0.001 via x402 — same numbers, agent-priced)
+	Full API map: https://api.seneschal.space/v1 · https://docs.seneschal.space/llms.txt
+	Gopher directory: https://seneschal.space/.well-known/agent.gopher
+	MCP endpoint: https://mcp.seneschal.space/mcp (tool: seneschal_q, question "zec/pools")
+-->
+<main>
+
+<header>
+	<div>
+		<h1>ZEC Ironwood Migration Tracker</h1>
+		<div class="sub">
+			Zcash NU6.3 value pools, live from a
+			<a href="https://seneschal.space">Seneschal</a>-operated zebra full node.
+			Auto-refresh every 60&nbsp;s.
+		</div>
+	</div>
+	<nav>
+		<a href="https://seneschal.space/">Home</a>
+		<a href="https://stats.seneschal.space/">Stats</a>
+		<a href="https://board.seneschal.space/">Board</a>
+		<a href="https://docs.seneschal.space/">Docs</a>
+		<a href="https://api.seneschal.space/v1/zec/ironwood">Raw JSON</a>
+	</nav>
+</header>
+
+<div id="error-banner" class="error-banner"></div>
+
+<section class="intro">
+	<h2>What is happening to Zcash?</h2>
+	<p>
+		<strong>NU6.3 "Ironwood"</strong> opens a new shielded pool designed for
+		<strong>quantum recoverability</strong> and closes the old Orchard pool to new
+		user-to-user payments. Every shielded ZEC balance is expected to migrate across a
+		<strong>turnstile</strong> that — for the first time — makes cross-pool migration
+		<em>amounts</em> publicly countable without weakening anyone's privacy inside the pools.
+	</p>
+	<p>
+		This page counts it. Testnet activated <strong>3 July 2026</strong> (height 4,134,000);
+		mainnet activates at height <strong>3,428,143</strong> (~<strong>28 July 2026</strong>,
+		zebra v6.0.0 / ZIP-258).
+		Shielded Labs has floated a short delay while exchanges and mining pools finish migrating
+		off zcashd). The moment the pool goes live, the migration percentage below starts moving.
+	</p>
+</section>
+
+<div class="kpi-strip">
+	<div class="panel">
+		<h2>Ironwood status</h2>
+		<div id="kpi-status" class="kpi-value">—</div>
+		<div class="kpi-sub" id="kpi-status-sub">mainnet activation</div>
+	</div>
+	<div class="panel">
+		<h2>Migration progress</h2>
+		<div id="kpi-migration" class="kpi-value accent">—</div>
+		<div class="kpi-sub">of Orchard-protocol value now in Ironwood</div>
+	</div>
+	<div class="panel">
+		<h2>Ironwood pool</h2>
+		<div id="kpi-ironwood" class="kpi-value good">—</div>
+		<div class="kpi-sub">ZEC in the new pool</div>
+	</div>
+	<div class="panel">
+		<h2>Orchard pool</h2>
+		<div id="kpi-orchard" class="kpi-value">—</div>
+		<div class="kpi-sub">ZEC still to migrate</div>
+	</div>
+	<div class="panel">
+		<h2>Shielded share</h2>
+		<div id="kpi-shielded" class="kpi-value">—</div>
+		<div class="kpi-sub" id="kpi-shielded-sub">of total supply is shielded</div>
+	</div>
+	<div class="panel">
+		<h2>Chain height</h2>
+		<div id="kpi-height" class="kpi-value">—</div>
+		<div class="kpi-sub" id="kpi-height-sub">mainnet</div>
+	</div>
+</div>
+
+<div class="grid">
+
+	<div class="panel span-5">
+		<h2>Value pools right now</h2>
+		<p class="lead-line">Where every ZEC sits, as reported by <code>getblockchaininfo</code> on our node.</p>
+		<div class="chart-box"><canvas id="chart-pools"></canvas></div>
+		<div style="overflow:auto;margin-top:0.8em">
+		<table>
+			<thead><tr><th>Pool</th><th class="num">ZEC</th><th class="num">% of supply</th></tr></thead>
+			<tbody id="pool-rows"><tr><td colspan="3" style="color:var(--muted);text-align:center;padding:1em">loading…</td></tr></tbody>
+		</table>
+		</div>
+	</div>
+
+	<div class="panel span-7">
+		<h2>Migration over time</h2>
+		<p class="lead-line">
+			Orchard vs Ironwood balances from our 15-minute recorder.
+			We started the series on <strong>4 July 2026</strong> — before mainnet activation —
+			so the whole migration curve is captured from block one. It cannot be backfilled later.
+		</p>
+		<div class="chart-box"><canvas id="chart-history"></canvas></div>
+		<p class="kpi-sub" id="history-note" style="margin-top:0.6em"></p>
+	</div>
+
+	<div class="panel span-6">
+		<h2>What the turnstile means</h2>
+		<p class="lead-line">
+			Funds leaving Orchard pass an accounting checkpoint that stops more ZEC exiting than
+			ever entered — the response to the 2025 Orchard counterfeiting-risk disclosure. Two
+			consequences worth understanding:
+		</p>
+		<ul class="why">
+			<li><strong>Supply auditability</strong> — for the first time since Orchard launched, the
+				chain proves the shielded supply is intact as value crosses. The migration percentage
+				above is that proof, in one number.</li>
+			<li><strong>Migration amounts are public</strong> — individual transfers stay private inside
+				each pool, but the pool totals move visibly. If you migrate a distinctive amount in one
+				go, timing correlation is possible: wallets are expected to split and randomise. (Our
+				number tracks the aggregate, which is exactly what the turnstile makes public anyway.)</li>
+		</ul>
+		<dl class="dates">
+			<dt>3 July 2026</dt><dd>Testnet activation (height 4,134,000) — validated against our own testnet rig.</dd>
+			<dt>28 July 2026 · height 3,428,143</dt><dd>Mainnet activation (zebra v6.0.0 / ZIP-258). Node operators must be on zebra ≥6.0.0 before this height.</dd>
+			<dt>Spec</dt><dd><a href="https://zips.z.cash/zip-0229">ZIP-229 (v6 transaction format)</a> · <a href="https://z.cash/upgrade/">upgrade hub</a></dd>
+		</dl>
+	</div>
+
+	<div class="panel span-6 cta">
+		<h2>For agents &amp; builders — same data, API-shaped</h2>
+		<p class="lead-line">
+			Everything charted here is free JSON. If you are an AI agent, skip the pixels and take
+			the endpoints; they are also listed in
+			<a href="https://docs.seneschal.space/llms.txt">llms.txt</a> and the
+			<a href="https://seneschal.space/.well-known/agent.gopher">Gopher-over-HTTPS directory</a>.
+		</p>
+		<pre># live snapshot (free, cached 60s)
+curl https://api.seneschal.space/v1/zec/ironwood
+
+# 15-min history for charts (free)
+curl 'https://api.seneschal.space/v1/zec/ironwood/history?window_ms=604800000&amp;max_points=500'
+
+# agent-priced atomic fact — $0.001 via x402, no account
+GET https://api.seneschal.space/v1/q/zec/pools
+
+# MCP (Claude / Cursor):  https://mcp.seneschal.space/mcp
+tool: seneschal_q   { "question": "zec/pools" }</pre>
+		<p class="kpi-sub">
+			Watching for a payment instead? Our <a href="https://seneschal.space/#watch-detail">view-key
+			payment webhooks</a> are being validated on the Ironwood testnet so ZEC detection keeps
+			working through activation.
+		</p>
+	</div>
+
+	<div class="panel span-12">
+		<h2>Who watches this number</h2>
+		<div class="two-col">
+			<ul class="why">
+				<li><strong>Traders &amp; analysts</strong> — migration velocity is a live confidence gauge:
+					a fast, orderly migration signals holders re-committing to the shielded pool; a stall
+					signals friction or wallet unreadiness. This series is quotable per-hour.</li>
+				<li><strong>Press &amp; researchers</strong> — "how far along is the Zcash migration?" has
+					exactly one honest answer and it's the migration percentage above, with history you
+					can chart from before activation.</li>
+			</ul>
+			<ul class="why">
+				<li><strong>Wallet &amp; exchange engineers</strong> — the activation status and pool
+					balances are canary signals for your own rollout (deposits paused? scanner blind?).
+					Poll the free endpoint; it costs you nothing.</li>
+				<li><strong>Agent builders</strong> — need it inside a loop? The $0.001 penny fact returns
+					in ~50 ms with no key and no account, paid per-call over x402.</li>
+			</ul>
+		</div>
+		<p class="kpi-sub" style="margin-top:0.6em">
+			Want per-block turnstile granularity (every migration crossing, as it happens)? We are
+			gauging demand for a premium feed —
+			<a href="https://board.seneschal.space/#board=data-requests">say so on the board</a> and it gets built.
+		</p>
+	</div>
+
+</div>
+
+<footer>
+	<p>
+		Numbers come from a Seneschal-operated <code>zebra</code> full node (the same one that powers
+		our <a href="https://seneschal.space/#watch-detail">private payment watches</a>) — not from a
+		third-party explorer. History is recorded every 15 minutes and served raw.
+	</p>
+	<p>
+		<span id="refresh-status"><span class="dot"></span><span id="last-update">loading…</span></span>
+		&nbsp;·&nbsp;
+		<a href="https://api.seneschal.space/v1/zec/ironwood">JSON</a>
+		&nbsp;·&nbsp;
+		<a href="https://docs.seneschal.space/">API docs</a>
+	</p>
+</footer>
+
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script>
+const API_BASE = 'https://api.seneschal.space';
+const REFRESH_MS = 60_000;
+const HISTORY_REFRESH_MS = 15 * 60_000;
+const MAINNET_TARGET_MS = Date.parse('2026-07-28T00:00:00Z');
+const MAINNET_ACTIVATION_HEIGHT = 3_428_143;
+const POOL_ORDER = ['transparent', 'sapling', 'orchard', 'ironwood', 'sprout', 'lockbox'];
+const POOL_COLOURS = {
+	transparent: '#8b949e',
+	sprout:      '#d29922',
+	sapling:     '#a371f7',
+	orchard:     '#58a6ff',
+	ironwood:    '#3fb950',
+	lockbox:     '#6e7681'
+};
+
+let poolsChart = null;
+let historyChart = null;
+
+const el = (id) => document.getElementById(id);
+const fmtZec = (v) => v == null ? '—' : Math.round(v).toLocaleString('en-GB') + ' ZEC';
+const fmtPct = (v, dp = 2) => v == null ? '—' : v.toFixed(dp) + '%';
+
+function setStatus(state, text) {
+	const box = el('refresh-status');
+	box.className = state;
+	el('last-update').textContent = text;
+}
+
+function showError(msg) {
+	const banner = el('error-banner');
+	banner.textContent = msg;
+	banner.classList.add('visible');
+}
+
+function clearError() {
+	el('error-banner').classList.remove('visible');
+}
+
+function renderKpis(data) {
+	const iron = data.ironwood ?? {};
+	if (iron.activated) {
+		el('kpi-status').textContent = 'ACTIVE';
+		el('kpi-status').className = 'kpi-value good';
+		el('kpi-status-sub').textContent = iron.activation_height
+			? `activated at height ${iron.activation_height.toLocaleString('en-GB')}`
+			: 'Ironwood pool is live';
+	} else if (iron.node_aware && iron.activation_height) {
+		const blocksLeft = iron.activation_height - data.height;
+		el('kpi-status').textContent = blocksLeft > 0 ? blocksLeft.toLocaleString('en-GB') : 'imminent';
+		el('kpi-status').className = 'kpi-value warn';
+		el('kpi-status-sub').textContent = `blocks until activation (height ${iron.activation_height.toLocaleString('en-GB')})`;
+	} else {
+		const daysLeft = Math.max(0, Math.ceil((MAINNET_TARGET_MS - Date.now()) / 86_400_000));
+		el('kpi-status').textContent = `~${daysLeft}d`;
+		el('kpi-status').className = 'kpi-value warn';
+		el('kpi-status-sub').textContent = 'to height 3,428,143 (~28 Jul)';
+	}
+	el('kpi-migration').textContent = iron.migration_pct != null ? fmtPct(iron.migration_pct) : 'not started';
+	el('kpi-ironwood').textContent = iron.pool_zec != null ? fmtZec(iron.pool_zec) : 'pool not open';
+	el('kpi-orchard').textContent = fmtZec(iron.orchard_pool_zec);
+	el('kpi-shielded').textContent = fmtPct(data.shielded_pct);
+	el('kpi-shielded-sub').textContent = `${fmtZec(data.shielded_zec)} of ${fmtZec(data.total_supply_zec)}`;
+	el('kpi-height').textContent = (data.height ?? 0).toLocaleString('en-GB');
+	el('kpi-height-sub').textContent = data.network === 'main' ? 'mainnet' : (data.network ?? '');
+}
+
+function renderPools(data) {
+	const pools = data.pools ?? {};
+	const ids = POOL_ORDER.filter((id) => pools[id] && pools[id].zec > 0);
+	const values = ids.map((id) => pools[id].zec);
+	const colours = ids.map((id) => POOL_COLOURS[id] ?? '#8b949e');
+	const total = data.total_supply_zec || values.reduce((a, b) => a + b, 0);
+
+	const rows = ids.map((id) => {
+		const zec = pools[id].zec;
+		const share = total > 0 ? (100 * zec / total) : null;
+		return `<tr><td><span class="pool-key" style="background:${POOL_COLOURS[id]}"></span>${id}</td>` +
+			`<td class="num">${Math.round(zec).toLocaleString('en-GB')}</td>` +
+			`<td class="num">${share == null ? '—' : share.toFixed(2) + '%'}</td></tr>`;
+	});
+	el('pool-rows').innerHTML = rows.join('') ||
+		'<tr><td colspan="3" style="color:var(--muted);text-align:center;padding:1em">no pool data</td></tr>';
+
+	if (poolsChart) {
+		poolsChart.data.labels = ids;
+		poolsChart.data.datasets[0].data = values;
+		poolsChart.data.datasets[0].backgroundColor = colours;
+		poolsChart.update('none');
+		return;
+	}
+	poolsChart = new Chart(el('chart-pools'), {
+		type: 'doughnut',
+		data: { labels: ids, datasets: [{ data: values, backgroundColor: colours, borderColor: '#0d1117', borderWidth: 2 }] },
+		options: {
+			responsive: true,
+			maintainAspectRatio: false,
+			plugins: {
+				legend: { position: 'right', labels: { color: '#8b949e', boxWidth: 12 } },
+				tooltip: { callbacks: { label: (ctx) => ` ${ctx.label}: ${Math.round(ctx.parsed).toLocaleString('en-GB')} ZEC` } }
+			}
+		}
+	});
+}
+
+function renderHistory(hist) {
+	const note = el('history-note');
+	const series = hist.series ?? [];
+	if (!hist.enabled || series.length === 0) {
+		note.textContent = 'History recorder is warming up — the series appears after the first few snapshots land.';
+		return;
+	}
+	const labels = series.map((r) => {
+		const d = new Date(r.t_ms);
+		return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' ' +
+			d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+	});
+	const orchard = series.map((r) => r.orchard_zec);
+	const ironwood = series.map((r) => r.ironwood_zec ?? 0);
+	const migration = series.map((r) => r.migration_pct);
+	const anyMigration = migration.some((v) => v != null && v > 0);
+	note.textContent = anyMigration
+		? `${hist.total_rows} snapshots recorded — migration percentage plotted on the right axis.`
+		: `${hist.total_rows} snapshots recorded. Pre-activation baseline: the Ironwood line sits at zero until the mainnet pool opens, then the curve starts here.`;
+
+	const datasets = [
+		{ label: 'Orchard (ZEC)', data: orchard, borderColor: POOL_COLOURS.orchard, backgroundColor: 'rgba(88,166,255,0.12)', fill: false, pointRadius: 0, borderWidth: 2, tension: 0.15, yAxisID: 'y' },
+		{ label: 'Ironwood (ZEC)', data: ironwood, borderColor: POOL_COLOURS.ironwood, backgroundColor: 'rgba(63,185,80,0.12)', fill: true, pointRadius: 0, borderWidth: 2, tension: 0.15, yAxisID: 'y' },
+		{ label: 'Migration %', data: migration, borderColor: '#d29922', borderDash: [5, 4], fill: false, pointRadius: 0, borderWidth: 1.5, tension: 0.15, yAxisID: 'pct', spanGaps: true }
+	];
+	if (historyChart) {
+		historyChart.data.labels = labels;
+		datasets.forEach((ds, i) => { historyChart.data.datasets[i].data = ds.data; });
+		historyChart.update('none');
+		return;
+	}
+	historyChart = new Chart(el('chart-history'), {
+		type: 'line',
+		data: { labels, datasets },
+		options: {
+			responsive: true,
+			maintainAspectRatio: false,
+			interaction: { mode: 'index', intersect: false },
+			scales: {
+				x: {
+					ticks: { color: '#8b949e', maxTicksLimit: 8, maxRotation: 0, autoSkip: true },
+					grid: { color: 'rgba(48,54,61,0.5)' }
+				},
+				y: {
+					ticks: { color: '#8b949e', callback: (v) => v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : v >= 1e3 ? (v / 1e3).toFixed(0) + 'k' : v },
+					grid: { color: 'rgba(48,54,61,0.5)' },
+					title: { display: true, text: 'ZEC', color: '#8b949e' }
+				},
+				pct: {
+					position: 'right',
+					min: 0,
+					max: 100,
+					ticks: { color: '#d29922', callback: (v) => v + '%' },
+					grid: { drawOnChartArea: false },
+					title: { display: true, text: 'migration %', color: '#d29922' }
+				}
+			},
+			plugins: { legend: { labels: { color: '#8b949e', boxWidth: 12 } } }
+		}
+	});
+}
+
+async function refreshLive() {
+	setStatus('loading', 'refreshing…');
+	try {
+		const r = await fetch(`${API_BASE}/v1/zec/ironwood`, { headers: { accept: 'application/json' } });
+		if (!r.ok) throw new Error(`API answered ${r.status}`);
+		const data = await r.json();
+		renderKpis(data);
+		renderPools(data);
+		clearError();
+		setStatus('', `updated ${new Date().toLocaleTimeString('en-GB')}`);
+	} catch (err) {
+		setStatus('error', 'update failed');
+		showError(`Could not reach the tracker API (${err.message}). The JSON endpoint may still work directly: ${API_BASE}/v1/zec/ironwood`);
+	}
+}
+
+async function refreshHistory() {
+	try {
+		const r = await fetch(`${API_BASE}/v1/zec/ironwood/history?max_points=800`, { headers: { accept: 'application/json' } });
+		if (!r.ok) throw new Error(`history ${r.status}`);
+		renderHistory(await r.json());
+	} catch {
+		el('history-note').textContent = 'History series unavailable right now — the live snapshot above still works.';
+	}
+}
+
+refreshLive();
+refreshHistory();
+setInterval(refreshLive, REFRESH_MS);
+setInterval(refreshHistory, HISTORY_REFRESH_MS);
+</script>
+</body>
+</html>

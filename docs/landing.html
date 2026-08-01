@@ -3,9 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Seneschal — Private Watch + Ethereum block builder</title>
-<meta name="description" content="Get a webhook the moment a Monero or Zcash payment lands at your address, using only the (read-only) view key. $0.02/day idle + $0.005/webhook, paid in x402 USDC on Base — or fund your watch by paying in XMR/ZEC directly. Plus an Ethereum mainnet block builder and free liquidation telemetry.">
+<title>Seneschal — Monero &amp; Zcash payment webhooks, x402 data &amp; notice board</title>
+<meta name="description" content="Pay-per-call services for the agent economy: a webhook the moment a Monero or Zcash payment lands at your address (view-key only), single-fact x402 data APIs, a paid public notice board, a stablecoin gas paymaster and a permissionless Ethereum block builder. No account, no API key — pay in USDC on Base or in XMR/ZEC.">
 <link rel="canonical" href="https://seneschal.space/">
+<meta name="mcp:endpoint" content="https://mcp.seneschal.space/">
+<link rel="alternate" type="application/gopher" href="/.well-known/agent.gopher" title="Agent discovery card (Gopher-over-HTTPS)">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="Agent guide (llms.txt)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Seneschal">
 <meta property="og:url" content="https://seneschal.space/">
@@ -44,7 +47,8 @@
 	--card-border: #d9e0ec;
 }
 * { box-sizing: border-box }
-body { font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; max-width: 56em; margin: 2em auto; padding: 0 1.1em; color: var(--ink); background: var(--bg) }
+html { background: var(--bg) }
+body { font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; max-width: 56em; margin: 0 auto 2em; padding: 0 1.1em; color: var(--ink); background: var(--bg) }
 h1 { font-weight: 600; margin: 0 0 .1em }
 h2 { font-weight: 600; font-size: 1.15em; margin-top: 1.9em }
 h3 { font-weight: 600; font-size: 0.95em; margin: 0.8em 0 0.2em; text-transform: uppercase; letter-spacing: 0.04em; color: #555 }
@@ -82,6 +86,64 @@ a { color: var(--brand) }
 .tile.free .tile-price strong { color: var(--accent) }
 .tile p { margin: 0.4em 0 0; font-size: 0.92em; color: #333 }
 
+/* Pitch: short words + live graph ----------------------------------- */
+.pitch { display: grid; grid-template-columns: 1.1fr 1fr; gap: 1.2em; align-items: stretch; margin: 0.6em 0 1.4em }
+@media (max-width: 720px) { .pitch { grid-template-columns: 1fr } }
+.pitch-copy { display: flex; flex-direction: column; justify-content: center; gap: 0.55em }
+.pitch-copy .tagline { margin: 0; font-size: 1.35em; font-weight: 600; line-height: 1.25; letter-spacing: -0.01em }
+.pitch-copy .one-liner { margin: 0; color: var(--muted); font-size: 0.98em; max-width: 28em }
+.pitch-copy .pitch-cta { display: flex; flex-wrap: wrap; gap: 0.5em; margin-top: 0.3em }
+.pitch-copy .pitch-cta a { display: inline-block; padding: 0.45em 0.9em; border-radius: 4px; text-decoration: none; font-weight: 600; font-size: 0.92em }
+.pitch-copy .pitch-cta a.primary { background: var(--brand); color: #fff }
+.pitch-copy .pitch-cta a.primary:hover { background: var(--brand-deep) }
+.pitch-copy .pitch-cta a.ghost { border: 1px solid var(--card-border); color: var(--ink); background: var(--soft) }
+.pitch-copy .pitch-cta a.ghost:hover { background: var(--soft-2) }
+.pitch-graph { background: var(--soft); border: 1px solid var(--card-border); border-radius: 10px; padding: 0.85em 1em 0.7em; min-height: 160px; display: flex; flex-direction: column }
+.pitch-graph .pg-head { display: flex; justify-content: space-between; align-items: baseline; gap: 0.6em; margin-bottom: 0.35em }
+.pitch-graph .pg-label { font-size: 0.72em; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 600 }
+.pitch-graph .pg-value { font: 600 1.05em/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--ink) }
+.pitch-graph .pg-canvas { flex: 1; position: relative; min-height: 110px }
+.pitch-graph canvas { width: 100% !important; height: 110px !important }
+.pitch-graph .pg-foot { font-size: 0.72em; color: var(--muted); margin-top: 0.35em }
+.pitch-graph .pg-foot a { color: var(--brand) }
+
+/* Explore rotator: chips + detail panel ----------------------------- */
+.explore-rotator { margin: 0 0 1.3em }
+.explore-tabs { display: flex; flex-wrap: wrap; gap: 0.4em; margin: 0.4em 0 0.7em }
+.explore-tabs button {
+	appearance: none; border: 1px solid var(--card-border); background: var(--soft);
+	color: var(--ink); border-radius: 999px; padding: 0.35em 0.85em; font: 600 0.85em/1.2 inherit;
+	cursor: pointer; transition: background .12s ease, border-color .12s ease, color .12s ease;
+}
+.explore-tabs button:hover { background: var(--soft-2); border-color: var(--brand) }
+.explore-tabs button[aria-selected="true"] { background: var(--brand); color: #fff; border-color: var(--brand) }
+.explore-detail {
+	background: var(--soft); border: 1px solid var(--card-border); border-radius: 10px;
+	padding: 1.1em 1.2em; min-height: 9.5em; position: relative; overflow: hidden;
+}
+.explore-detail .ed-kicker { font-size: 0.7em; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; margin: 0 0 0.25em }
+.explore-detail .ed-title { margin: 0 0 0.35em; font-size: 1.15em; font-weight: 600 }
+.explore-detail .ed-body { margin: 0 0 0.7em; color: #333; font-size: 0.95em; line-height: 1.45; max-width: 40em }
+.explore-detail .ed-meta { display: flex; flex-wrap: wrap; gap: 0.55em; align-items: center }
+.explore-detail .ed-meta a.cta { display: inline-block; background: var(--brand); color: #fff; padding: 0.4em 0.85em; border-radius: 4px; text-decoration: none; font-weight: 600; font-size: 0.9em }
+.explore-detail .ed-meta a.cta:hover { background: var(--brand-deep) }
+.explore-detail .ed-meta a.link { font-size: 0.85em; color: var(--brand) }
+.explore-detail .ed-price { font-size: 0.8em; color: var(--muted); margin-left: auto }
+.explore-progress { height: 2px; background: var(--card-border); margin-top: 0.85em; border-radius: 1px; overflow: hidden }
+.explore-progress > span { display: block; height: 100%; width: 0; background: var(--brand); transition: width .05s linear }
+html[data-theme="dark"] .explore-detail .ed-body { color: #d8bd84 }
+html[data-theme="dark"] .explore-tabs button[aria-selected="true"] { background: #c9a227; color: #111; border-color: #c9a227 }
+
+/* Compact link row under the rotator -------------------------------- */
+.explore-links { display: flex; flex-wrap: wrap; gap: 0.45em 0.9em; margin: 0 0 1.2em; font-size: 0.85em }
+.explore-links a { color: var(--muted); text-decoration: none }
+.explore-links a:hover { color: var(--brand) }
+
+/* For-agents strip --------------------------------------------------- */
+.agents-strip { display: flex; align-items: baseline; gap: 0.6em; flex-wrap: wrap; background: var(--soft-2); border: 1px dashed var(--card-border); border-radius: 8px; padding: 0.55em 0.9em; margin: 0 0 1.4em; font-size: 0.85em; color: var(--muted) }
+.agents-strip strong { color: var(--ink) }
+.agents-strip a { white-space: nowrap }
+
 /* Flow diagram ------------------------------------------------------ */
 figure.flow { margin: 1em 0 1.4em; padding: 0; }
 figure.flow svg { display: block; width: 100%; height: auto; max-width: 100%; background: var(--soft); border: 1px solid var(--card-border); border-radius: 8px; padding: 0.8em }
@@ -110,68 +172,191 @@ figure.flow figcaption { font-size: 0.85em; color: var(--muted); margin: 0.4em 0
 .lead { font-size: 1.14em; line-height: 1.5; margin: 0.45em 0 0.4em; color: #1c1c1c }
 .lead strong { font-weight: 600 }
 .glance-label { font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 1.3em 0 0.5em; font-weight: 600 }
-.glance { display: grid; grid-template-columns: repeat(auto-fit, minmax(232px, 1fr)); gap: 0.7em; margin: 0 0 1.4em; padding: 0 }
-.glance a { display: block; text-decoration: none; color: inherit; background: var(--soft); border: 1px solid var(--card-border); border-radius: 8px; padding: 0.7em 0.85em 0.75em; transition: background .12s, border-color .12s, transform .12s }
-.glance a:hover { background: var(--soft-2); border-color: var(--brand); transform: translateY(-1px) }
-.glance .g-name { font-weight: 600; color: var(--brand); font-size: 0.98em; display: flex; align-items: center; gap: 0.4em }
-.glance .g-name .tag { margin-left: auto; font-size: 0.66em; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #fff; background: var(--accent); padding: 1px 7px; border-radius: 10px }
-.glance .g-desc { display: block; font-size: 0.86em; color: #3a3a3a; margin: 0.35em 0 0; line-height: 1.4 }
-.glance .g-for { display: block; font-size: 0.78em; color: var(--muted); margin: 0.45em 0 0 }
-.glance .g-for b { color: #333; font-weight: 600 }
+/* Accordion service sections (each bar is self-describing — the old
+   "what you can do here" map is folded into these summaries) ---------- */
+.acc-controls { display: flex; gap: 0.5em; align-items: baseline; margin: 1.6em 0 0.5em; flex-wrap: wrap }
+.acc-controls .glance-label { margin: 0 }
+.acc-controls .acc-hint { font-size: 0.82em; color: var(--muted); font-weight: 400; text-transform: none; letter-spacing: 0 }
+.acc-controls button { font: inherit; font-size: 0.8em; padding: 0.3em 0.7em; border: 1px solid var(--card-border); border-radius: 5px; background: #fafafa; color: var(--brand); cursor: pointer }
+.acc-controls button:hover { background: #f0f0f0 }
+.acc-controls button + button { margin-left: 0.4em }
+.acc-controls #acc-expand { margin-left: auto }
+details.svc { border: 1px solid var(--card-border); border-radius: 8px; margin: 0.55em 0; background: #fff; scroll-margin-top: 0.6em }
+details.svc > summary { cursor: pointer; list-style: none; padding: 0.8em 1.05em; display: flex; align-items: flex-start; gap: 0.6em; background: var(--soft); border-radius: 8px }
+details.svc[open] > summary { border-radius: 8px 8px 0 0; border-bottom: 1px solid var(--card-border) }
+details.svc > summary::-webkit-details-marker { display: none }
+details.svc > summary::before { content: "\25B8"; color: var(--brand); font-size: 0.95em; line-height: 1.5; transition: transform .15s; flex: 0 0 auto }
+details.svc[open] > summary::before { transform: rotate(90deg) }
+details.svc > summary:hover { background: var(--soft-2) }
+.svc-head { display: flex; flex-direction: column; gap: 0.18em; min-width: 0 }
+.svc-title { font-weight: 600; font-size: 1.06em; display: flex; align-items: center; gap: 0.45em; flex-wrap: wrap }
+.svc-tag { font-size: 0.62em; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #fff; background: var(--accent); padding: 2px 8px; border-radius: 10px }
+.svc-desc { font-weight: 400; font-size: 0.88em; color: #3a3a3a; line-height: 1.42 }
+.svc-for { font-weight: 400; font-size: 0.78em; color: var(--muted) }
+.svc-for b { color: #333; font-weight: 600 }
+.svc-body { padding: 0.4em 1.05em 1.1em }
+.svc-body > h3:first-child, .svc-body > p:first-child { margin-top: 0.3em }
+.svc-h3 { font-weight: 600; font-size: 1.02em; margin: 1.1em 0 0.3em; text-transform: none; letter-spacing: 0; color: var(--ink) }
+
+/* ── Header bar + display toggles ─────────────────────────────────── */
+.topbar { position: sticky; top: 0; z-index: 50; display: flex; align-items: center; justify-content: space-between; gap: 1em; margin: 0 -1.1em 1.3em; padding: 0.5em 1.1em; background: var(--bg); border-bottom: 1px solid var(--card-border) }
+.topbar .brand { font-weight: 700; font-size: 1.05em; color: var(--ink); text-decoration: none; letter-spacing: 0.02em; display: inline-flex; align-items: center; gap: 0.4em }
+.topbar .brand::before { content: "\25B8"; color: var(--brand) }
+.topbar-actions { display: flex; gap: 0.4em; flex-wrap: wrap }
+.tgl { font: inherit; font-size: 0.85em; cursor: pointer; display: inline-flex; align-items: center; gap: 0.4em; padding: 0.34em 0.7em; border: 1px solid var(--card-border); border-radius: 999px; background: var(--bg); color: var(--ink) }
+.tgl:hover { background: var(--soft) }
+.tgl[aria-pressed="true"] { background: var(--brand); border-color: var(--brand); color: var(--bg) }
+.tgl .tgl-ico { font-size: 1em; line-height: 1 }
+
+/* ── Dark theme (independent of gopher mode) ──────────────────────── */
+:root { color-scheme: light }
+html[data-theme="dark"] {
+	color-scheme: dark;
+	/* Warm amber-on-black: easier on the eye than garish near-white. Blue
+	   accents are kept (amber text + blue chrome reads like a cockpit display). */
+	--bg: #0e1117; --ink: #edc67f; --muted: #b18a51; --brand: #6cb0ff; --brand-deep: #0b1e38;
+	--accent: #c08bff; --good: #56d07f; --warn: #e0a44e; --danger: #ff7b72;
+	--soft: #161b22; --soft-2: #1b222b; --card-border: #2a313c;
+}
+html[data-theme="dark"] code,
+html[data-theme="dark"] pre { background: #1b222b; color: var(--ink) }
+html[data-theme="dark"] .row a { background: #161b22; border-color: #2a313c; color: var(--brand) }
+html[data-theme="dark"] .row a:hover { background: #1b222b }
+html[data-theme="dark"] .acc-controls button { background: #161b22; border-color: #2a313c }
+html[data-theme="dark"] .acc-controls button:hover { background: #1b222b }
+html[data-theme="dark"] details.svc { background: #0e1117 }
+html[data-theme="dark"] .hero { background: linear-gradient(135deg, #143861 0%, #0b1e38 100%) }
+html[data-theme="dark"] .tile.free,
+html[data-theme="dark"] #derive-form { background: linear-gradient(180deg, #241a3a 0%, #191430 100%); border-color: #6b4bb0 }
+html[data-theme="dark"] #derive-output { background: #161b22; border-color: #6b4bb0; color: var(--ink) }
+html[data-theme="dark"] #derive-form select,
+html[data-theme="dark"] #derive-form textarea { background: #0e1117; color: var(--ink); border-color: #6b4bb0 }
+html[data-theme="dark"] #derive-form .warn { background: #2a2410; border-color: #6b5a2a; color: #e8d6a3 }
+html[data-theme="dark"] figure.flow svg .box { fill: #161b22; stroke: var(--brand) }
+html[data-theme="dark"] figure.flow svg .box-acc { fill: #161b22; stroke: var(--accent) }
+html[data-theme="dark"] figure.flow svg .box-warn { fill: #2a2410; stroke: var(--warn) }
+html[data-theme="dark"] figure.flow svg .lbl { fill: var(--ink) }
+html[data-theme="dark"] figure.flow svg .lbl-sm { fill: var(--muted) }
+/* Several body-text colours are hard-coded dark-grey for the light theme;
+   lift them to light tones in dark mode so nothing goes dark-on-dark. */
+html[data-theme="dark"] .lead { color: var(--ink) }
+html[data-theme="dark"] h3 { color: var(--muted) }
+html[data-theme="dark"] .tile p,
+html[data-theme="dark"] .svc-desc { color: #d8bd84 }
+html[data-theme="dark"] .svc-for b { color: var(--ink) }
+html[data-theme="dark"] #derive-form label { color: #cbbff2 }
+html[data-theme="dark"] #derive-output label { color: var(--muted) }
 </style>
 
+<script>
+/* Apply the saved theme before first paint (no flash). Dark mode defaults to
+   the OS preference and persists in localStorage under a key shared with the
+   Gopher reader, so the choice carries across both. */
+(function () {
+	try {
+		var d = document.documentElement, ls = window.localStorage;
+		var theme = ls.getItem('sen-theme');
+		if (theme !== 'dark' && theme !== 'light') {
+			theme = (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+		}
+		d.setAttribute('data-theme', theme);
+	} catch (e) {}
+})();
+</script>
+
+<!--
+	AGENTS / LLMs: don't scrape this page — machine-shaped entry points:
+	  Guide:      https://seneschal.space/llms.txt
+	  Directory:  https://seneschal.space/.well-known/agent.gopher   (?format=json|html)
+	  MCP:        https://mcp.seneschal.space/          (Streamable HTTP, no key for reads)
+	  OpenAPI:    https://api.seneschal.space/openapi.json
+	  x402:       https://api.seneschal.space/.well-known/x402       (paid-route manifest)
+	  API index:  https://api.seneschal.space/v1
+-->
+<header class="topbar">
+	<a class="brand" href="/">Seneschal</a>
+	<nav class="topbar-actions" aria-label="Display options">
+		<button type="button" id="toggle-gopher" class="tgl" title="Open this page in the Gopher browser (carries your light/dark choice)">
+			<span class="tgl-ico" aria-hidden="true">&#9656;</span><span>Gopher</span>
+		</button>
+		<button type="button" id="toggle-dark" class="tgl" aria-pressed="false" title="Dark mode">
+			<span class="tgl-ico" aria-hidden="true">&#9681;</span><span>Dark</span>
+		</button>
+	</nav>
+</header>
+
 <h1>Seneschal</h1>
-<p class="lead">An independent <strong>Ethereum mainnet block builder</strong> that turns its own node, privacy-coin scanners and on-chain rails into <strong>pay-per-call services</strong>. <strong>No account, no API key, no subscription</strong> — you pay a few cents in USDC on Base (or in Monero/Zcash) only for what you actually use.</p>
 
-<p class="glance-label">What you can do here</p>
-<nav class="glance" aria-label="Seneschal services overview">
-	<a href="#private-watch">
-		<span class="g-name">Private Watch <span class="tag">Flagship</span></span>
-		<span class="g-desc">Get a webhook the instant a Monero or Zcash payment lands at your address — from a read-only view key, no node to run.</span>
-		<span class="g-for"><b>For</b> merchants, wallets &amp; payment bots</span>
-	</a>
-	<a href="#builder">
-		<span class="g-name">Block builder</span>
-		<span class="g-desc">Send bundles to a permissionless mainnet builder bidding into six relays. No registration.</span>
-		<span class="g-for"><b>For</b> searchers &amp; MEV matchmakers</span>
-	</a>
-	<a href="#data">
-		<span class="g-name">Liquidation &amp; builder data</span>
-		<span class="g-desc">Free REST telemetry: loans near liquidation across Aave / Morpho / Spark / Compound, plus builder market share.</span>
-		<span class="g-for"><b>For</b> liquidators, analysts &amp; dashboards</span>
-	</a>
-	<a href="#paymaster">
-		<span class="g-name">Stablecoin gas paymaster</span>
-		<span class="g-desc">ERC-4337 paymaster on Base — let smart accounts pay gas in USDC, EURC, USDT, DAI or cbBTC instead of ETH.</span>
-		<span class="g-for"><b>For</b> wallet &amp; smart-account developers</span>
-	</a>
-	<a href="#premium">
-		<span class="g-name">Penny Oracle &amp; x402 APIs</span>
-		<span class="g-desc">Single-fact DeFi &amp; privacy-chain data endpoints from $0.001, paid per call in USDC via x402.</span>
-		<span class="g-for"><b>For</b> AI agents &amp; automated systems</span>
-	</a>
-</nav>
-
-<section class="hero" id="private-watch">
-<h2>Private Watch — get pinged when a Monero or Zcash payment lands</h2>
-<p>Hand us a <em>view key</em> (read-only — it cannot spend), an address, and a webhook URL. We POST you an HMAC-signed notification the moment funds arrive. <strong>Prepaid credit meter: $0.02/day idle + $0.005/webhook delivered, top up any time.</strong> No node, no subscription, no API key, no account.</p>
-
-<ul class="facts">
-<li><strong>What you pay</strong>$0.10 in USDC on Base opens a watch with $0.10 of starter credit. Top up later with $0.10 / $1.00 / $5.00 increments via x402.</li>
-<li><strong>What you get</strong>A signed webhook every time the address's incoming balance changes. Every body carries a <code>credit</code> block. We POST a one-shot <code>low_credit</code> warning before you run dry.</li>
-<li><strong>What you keep</strong>Your spend key stays in your wallet. View keys grant read-only visibility only.</li>
-<li><strong>Extras</strong>One-off historical lookups at $0.50 (returns spendable + spent notes). Free Zcash UFVK derivation from a BIP-39 phrase — <a href="#derive-form" style="color:#fff;border-bottom:1px dotted #cfe3ff">try it below</a>.</li>
-</ul>
-
-<p style="margin-top:1.2em">
-<a class="cta" href="https://panel.seneschal.space">Open control panel (WalletConnect) &raquo;</a>
-<a class="alt" href="https://docs.seneschal.space/#private-watch-detail">How it works</a>
-<a class="alt" href="https://api.seneschal.space/v1/private/info">/v1/private/info (live)</a>
-<a class="alt" href="https://stats.seneschal.space">Live stats</a>
-</p>
+<!-- Human front door: a handful of words, a live graph, then Explore.
+     Agents: see the HTML comment above + the agents-strip below. -->
+<section class="pitch" aria-label="What Seneschal does">
+	<div class="pitch-copy">
+		<p class="tagline">Get pinged when Monero or Zcash lands.<br>Buy one on-chain fact for a cent.</p>
+		<p class="one-liner">No account. No API key. Pay in USDC (or XMR/ZEC) only for what you use.</p>
+		<div class="pitch-cta">
+			<a class="primary" href="#explore" data-explore="watch">Explore services</a>
+			<a class="ghost" href="https://panel.seneschal.space">Open panel</a>
+		</div>
+	</div>
+	<div class="pitch-graph" id="pitch-graph">
+		<div class="pg-head">
+			<span class="pg-label" id="pg-label">ZEC shielded share</span>
+			<span class="pg-value" id="pg-value">&mdash;</span>
+		</div>
+		<div class="pg-canvas"><canvas id="home-spark" width="480" height="110" aria-label="Live shielded-share sparkline"></canvas></div>
+		<div class="pg-foot" id="pg-foot">Loading from our node&hellip;</div>
+	</div>
 </section>
 
-<h2 style="margin-top:1em">Four endpoints, one prepaid balance</h2>
+<span class="glance-label" id="explore">Explore</span>
+<section class="explore-rotator" aria-label="Services">
+	<div class="explore-tabs" role="tablist" aria-label="Service picker" id="explore-tabs"></div>
+	<div class="explore-detail" id="explore-detail" role="tabpanel">
+		<p class="ed-kicker">&nbsp;</p>
+		<h2 class="ed-title">&nbsp;</h2>
+		<p class="ed-body">&nbsp;</p>
+		<div class="ed-meta"></div>
+		<div class="explore-progress" aria-hidden="true"><span id="explore-bar"></span></div>
+	</div>
+</section>
+
+<nav class="explore-links" aria-label="Quick links">
+	<a href="https://ironwood.seneschal.space">Ironwood tracker</a>
+	<a href="https://zecmon.com">Zecmon UFVK scan</a>
+	<a href="https://stats.seneschal.space">Live stats</a>
+	<a href="https://board.seneschal.space">Notice board</a>
+	<a href="https://status.seneschal.space">Status</a>
+	<a href="https://docs.seneschal.space">API docs</a>
+	<a href="/gopher/browse.html">Gopher browser</a>
+	<a href="https://mcp.seneschal.space/">MCP</a>
+</nav>
+
+<!-- Agents: same content, machine-shaped. Humans get the rotator above. -->
+<div class="agents-strip">
+	<strong>Agents start here:</strong>
+	<a href="/llms.txt">llms.txt</a> &middot;
+	<a href="/.well-known/agent.gopher">agent.gopher directory</a> &middot;
+	<a href="https://mcp.seneschal.space/">MCP</a> &middot;
+	<a href="https://api.seneschal.space/openapi.json">OpenAPI</a> &middot;
+	<a href="https://api.seneschal.space/.well-known/x402">x402 manifest</a> &middot;
+	<a href="https://api.seneschal.space/v1">API index</a>
+</div>
+
+<div class="acc-controls">
+	<span class="glance-label">Deep dive — how each service works</span>
+	<span class="acc-hint">— tap a bar to open the detail</span>
+	<button type="button" id="acc-expand">Expand all</button>
+	<button type="button" id="acc-collapse">Collapse all</button>
+</div>
+
+<details class="svc" id="watch-detail" data-also="private-watch">
+<summary><span class="svc-head">
+	<span class="svc-title">Private Watch <span class="svc-tag">Flagship</span></span>
+	<span class="svc-desc">A webhook the instant a Monero or Zcash payment lands at your address — from a read-only view key, no node to run. Four endpoints on one prepaid credit meter.</span>
+	<span class="svc-for"><b>For</b> merchants, wallets &amp; payment bots</span>
+</span></summary>
+<div class="svc-body">
+<h3 class="svc-h3">Four endpoints, one prepaid balance</h3>
 <div class="tiles">
 	<!-- Watch -->
 	<div class="tile">
@@ -233,7 +418,15 @@ figure.flow figcaption { font-size: 0.85em; color: var(--muted); margin: 0.4em 0
 	</div>
 </div>
 
-<h2>How the credit meter works</h2>
+<p style="font-size:0.9em;color:#555;margin:0.8em 0 0">
+	<strong>Zcash NU6.3 &ldquo;Ironwood&rdquo; (activates height 3,428,143 · ~28 Jul 2026):</strong> our scanning stack is
+	validated on the Ironwood testnet (on-chain decrypt confirmed) so ZEC payment detection keeps working through the
+	upgrade &mdash; and we publish a free, live
+	<a href="https://ironwood.seneschal.space">migration tracker</a> (charts for humans,
+	<a href="https://api.seneschal.space/v1/zec/ironwood">JSON</a> for agents).
+</p>
+
+<h3 class="svc-h3">How the credit meter works</h3>
 <figure class="flow">
 <svg viewBox="0 0 760 230" role="img" aria-label="Private Watch credit-meter flow: pay $0.10, watch created with $0.10 credit, drains at $0.02/day + $0.005/webhook, low-credit warning fires at $0.05, top up to extend">
 <defs>
@@ -328,6 +521,8 @@ figure.flow figcaption { font-size: 0.85em; color: var(--muted); margin: 0.4em 0
 
 <div id="derive-output" aria-live="polite"></div>
 </section>
+</div>
+</details>
 
 <script>
 // In-browser derive-viewkey caller. Wired to the same public endpoint
@@ -426,7 +621,51 @@ figure.flow figcaption { font-size: 0.85em; color: var(--muted); margin: 0.4em 0
 })();
 </script>
 
-<h2 id="builder">Permissionless Ethereum block builder</h2>
+<details class="svc" id="checkout">
+<summary><span class="svc-head">
+	<span class="svc-title">Seneschal Pay <span class="svc-tag">New</span></span>
+	<span class="svc-desc">Accept Monero or Zcash on your website, bot or agent — Stripe-style checkout with zero custody. Buyers pay <em>your</em> wallet directly; we detect the payment and webhook you. Flat 2&cent; per sale, never a percentage.</span>
+	<span class="svc-for"><b>For</b> shops, tip jars, bots &amp; agents</span>
+</span></summary>
+<div class="svc-body">
+<h3 class="svc-h3">How it works (three calls, no account)</h3>
+<ol>
+	<li><strong>Run a Private Watch</strong> on your own wallet — that's your merchant setup. Address + view key + webhook URL. If you already have one, you're done.</li>
+	<li><strong>Create an invoice</strong>: <code>POST /v1/checkout/invoices</code> with an amount in US cents. You get back the exact coin amount (Monero: the low digits are a unique invoice tag; Zcash: a memo token), a rate locked for the TTL, a wallet URI, and a hosted pay page at <code>seneschal.space/pay/#&lt;invoiceId&gt;</code> with a QR code and live status.</li>
+	<li><strong>Get paid</strong>: the buyer pays your address directly. We spot it via your view key, fire <code>invoice_seen</code> then <code>invoice_paid</code> webhooks (HMAC-signed with your existing watch secret, <code>orderId</code> echoed back), and debit a flat $0.02 from your watch meter. Funds never touch us — we hold a view key and <em>cannot spend</em>.</li>
+</ol>
+
+<h3 class="svc-h3">Embed it like Stripe — one script tag, no backend</h3>
+<p>Mint a <strong>checkout key</strong> (<code>POST /v1/checkout/keys</code>): a restricted, revocable, amount-cappable credential that can <em>only create invoices paying your wallet</em>. Safe to put in client-side JS — the worst a thief can do is invoice people on your behalf.</p>
+<pre><code>&lt;script src="https://seneschal.space/pay/button.js" async
+  data-checkout-key="ck_…"
+  data-amount-usd="5.00"
+  data-description="Coffee"&gt;&lt;/script&gt;</code></pre>
+<p>That renders a pay button: click &rarr; invoice created &rarr; buyer lands on the hosted QR page &rarr; you get the webhook. Works as a static-site tip jar with no server at all. Programmatic flavour for SPAs and bots: <code>SeneschalPay.createInvoice({...})</code>.</p>
+
+<h3 class="svc-h3">Built for the agentic future</h3>
+<p>An agent selling something calls the <code>seneschal_checkout_invoice_create</code> MCP tool mid-conversation and hands over the pay link; the invoice JSON at <code>GET /v1/checkout/invoices/{id}</code> is public and machine-readable, so a <em>buyer's</em> agent can fetch it, pay the exact amount from its wallet (e.g. via <a href="https://winbit32.com">winbit32</a>'s human co-signed XMR/ZEC sends), and poll the same URL until <code>status: paid</code>. Two agents, one payment, no processor in the middle.</p>
+
+<h3 class="svc-h3">Honest edges</h3>
+<ul>
+	<li>Detection cadence is ~1 minute; confirmation thresholds (10 XMR / 8 ZEC) mean a paid invoice typically settles in 10&ndash;20 minutes. <code>invoice_seen</code> fires on first sight if you want to ship at 0-conf risk.</li>
+	<li>Monero invoices must be paid <em>exactly</em> (wallets handle this from the URI/QR); a Zcash payment that comes up short settles as <code>invoice_underpaid</code> with the seen amount, and you decide.</li>
+	<li>An invoice that expires before payment is not auto-matched afterwards — the regular watch webhooks still tell you the funds arrived.</li>
+</ul>
+<p style="margin-top:0.8em">
+	<a class="alt" href="https://api.seneschal.space/v1/checkout">GET /v1/checkout — live fees, limits &amp; endpoints</a>
+	<a class="alt" href="https://seneschal.space/pay/">See the pay page</a>
+</p>
+</div>
+</details>
+
+<details class="svc" id="builder">
+<summary><span class="svc-head">
+	<span class="svc-title">Block builder</span>
+	<span class="svc-desc">Send bundles to a permissionless Ethereum mainnet builder bidding into six relays. No registration.</span>
+	<span class="svc-for"><b>For</b> searchers &amp; MEV matchmakers</span>
+</span></summary>
+<div class="svc-body">
 <p>
 Independent block builder running an rbuilder fork from a single
 co-located node in Helsinki. Bidding into Aestus, Agnostic, ETHGas,
@@ -439,24 +678,118 @@ Submit bundles via <code>https://rpc.seneschal.space</code> with
 <code>eth_sendBundle</code> or <code>eth_cancelBundle</code>. No
 registration required. Commits to the Flashbots
 <a href="https://github.com/flashbots/dowg/blob/main/fair-market-principles.md">Fair Market Principles</a>.
+Need just-in-time capital for the play? <a href="https://flashbank.net/flash">Flashbank an atomic
+flash loan</a> (sister project — allowance-based liquidity, repaid in the same transaction) and land
+the bundle here.
 </p>
 
-<h2 id="data">Free liquidation &amp; builder data</h2>
+</div>
+</details>
+
+<details class="svc" id="shovels">
+<summary><span class="svc-head">
+	<span class="svc-title">Front-run protection &amp; risk feeds <span class="svc-tag">New</span></span>
+	<span class="svc-desc">Submit a signed tx privately so it can't be front-run, plus risk feeds: approval-drainers &amp; honeypots, and which "funded bounties" can actually pay you.</span>
+	<span class="svc-for"><b>For</b> solvers, bot operators &amp; searchers</span>
+</span></summary>
+<div class="svc-body">
+<p>
+Defensive tools built from the bot's own mainnet scanners and private-order-flow
+plumbing. Screen an address before you trust it, find out whether a "bounty"
+can actually pay you, and &mdash; when it can &mdash; claim it without getting
+front-run. Each has a free live dashboard, a free summary/inspect endpoint, an
+x402 premium tier and an MCP tool for agents.
+</p>
+<div class="tiles">
+	<!-- Private relay (Shovel B) -->
+	<div class="tile">
+		<div class="tile-head">
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+				<path d="M12 2l8 3v6c0 4.5-3.2 8-8 11-4.8-3-8-6.5-8-11V5z"/>
+				<path d="M9 12l2 2 4-4"/>
+			</svg>
+			<h4>Private transaction relay</h4>
+		</div>
+		<p class="tile-price"><strong>$0.50</strong> · x402 · per submission</p>
+		<p>Sign locally, then we forward your raw tx <strong>only to block builders</strong> (Flashbots, Titan + our rbuilder) &mdash; never the public mempool. Nothing for a front-runner to copy. For any sensitive tx: a bounty/CTF claim, an approval revoke, a first-touch interaction.</p>
+		<div class="row" style="margin-top:0.7em">
+			<a href="https://relay.seneschal.space" style="background:#e7f1ff;border-color:#1462b3;color:#1462b3"><strong>Open relay &raquo;</strong></a>
+			<a href="https://api.seneschal.space/v1/private-relay/info">/v1/private-relay/info</a>
+		</div>
+	</div>
+
+	<!-- Puzzle / bounty risk (Shovel A) -->
+	<div class="tile">
+		<div class="tile-head">
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+				<path d="M9 4a2 2 0 1 1 4 0c0 1 1 1.5 2 1.5h3v3c0 1 .5 2 1.5 2a2 2 0 1 1 0 4c-1 0-1.5 1-1.5 2v3h-3c-1 0-2 .5-2 1.5a2 2 0 1 1-4 0c0-1-1-1.5-2-1.5H4v-3c0-1-.5-2-1.5-2a2 2 0 1 1 0-4C3.5 9.5 4 8.5 4 8V5h3c1 0 2-.5 2-1.5z"/>
+			</svg>
+			<h4>Puzzle / bounty risk</h4>
+		</div>
+		<p class="tile-price"><strong>Free summary</strong> · $0.05 full feed</p>
+		<p>Which "send the answer, win the ETH" contracts are funded but <strong>can never pay</strong> (locked_no_payout, e.g. TeikhosBounty), which pay the solver but get <strong>front-run</strong> (→ use the relay), and which are genuinely claimable. Verified-source + bytecode evidence per contract.</p>
+		<div class="row" style="margin-top:0.7em">
+			<a href="https://puzzle-risk.seneschal.space" style="background:#e7f1ff;border-color:#1462b3;color:#1462b3"><strong>Open dashboard &raquo;</strong></a>
+			<a href="https://api.seneschal.space/v1/puzzle-risk/summary">/v1/puzzle-risk/summary</a>
+		</div>
+	</div>
+
+	<!-- Counter-MEV / approval risk -->
+	<div class="tile">
+		<div class="tile-head">
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+				<path d="M12 3l7 4v5c0 4-3 7-7 9-4-2-7-5-7-9V7z"/>
+				<path d="M12 8v4"/><path d="M12 15.5h.01"/>
+			</svg>
+			<h4>Counter-MEV / approval risk</h4>
+		</div>
+		<p class="tile-price"><strong>Free summary</strong> · $0.05 full feed</p>
+		<p>Approval-harvesting drainers (the JaredFromSubway $7.5M pattern), honeypot &amp; fake-wrapper tokens (fWETH/fUSDC), and bleeding bots &mdash; risk-scored. Screen a spender before you approve it; drop honeypots before you simulate.</p>
+		<div class="row" style="margin-top:0.7em">
+			<a href="https://counter-mev.seneschal.space" style="background:#e7f1ff;border-color:#1462b3;color:#1462b3"><strong>Open dashboard &raquo;</strong></a>
+			<a href="https://api.seneschal.space/v1/counter-mev/summary">/v1/counter-mev/summary</a>
+		</div>
+	</div>
+</div>
+
+</div>
+</details>
+
+<details class="svc" id="data">
+<summary><span class="svc-head">
+	<span class="svc-title">Liquidation &amp; builder data</span>
+	<span class="svc-desc">Free REST telemetry: loans near liquidation across Aave / Morpho / Spark / Compound, plus builder market share.</span>
+	<span class="svc-for"><b>For</b> liquidators, analysts &amp; dashboards</span>
+</span></summary>
+<div class="svc-body">
 <p>
 No-signup REST API exposing cross-protocol liquidation telemetry our
 bot already collects &mdash; positions near liquidation across Aave,
 Morpho, Spark and Compound, recent on-chain liquidations, and
-ground-truth builder market share.
+ground-truth builder market share. Spotted a liquidation to act on?
+<a href="https://flashbank.net/flash">Flashbank the capital</a> to execute it in one atomic
+transaction &mdash; no deposit, repaid before the block closes.
 </p>
 <div class="row">
 <a href="https://stats.seneschal.space" style="background:#e7f1ff;border-color:#1462b3;color:#1462b3"><strong>Live stats &raquo;</strong></a>
 <a href="https://docs.seneschal.space">Docs</a>
 <a href="https://api.seneschal.space/v1/health">REST <code>/v1/health</code></a>
 <a href="https://api.seneschal.space/v1/builders/leaderboard?window=24h&amp;limit=10">Builder leaderboard (24h)</a>
+<a href="https://ironwood.seneschal.space">ZEC Ironwood tracker</a>
 <a href="https://mcp.seneschal.space/health">MCP <code>/health</code></a>
+<a href="https://flashbank.net/flash">Flash loans (FlashBank)</a>
 </div>
 
-<h2 id="paymaster">For smart accounts: pay gas in stablecoins on Base</h2>
+</div>
+</details>
+
+<details class="svc" id="paymaster">
+<summary><span class="svc-head">
+	<span class="svc-title">Stablecoin gas paymaster</span>
+	<span class="svc-desc">ERC-4337 paymaster on Base — let smart accounts pay gas in USDC, EURC, USDT, DAI or cbBTC instead of ETH.</span>
+	<span class="svc-for"><b>For</b> wallet &amp; smart-account developers</span>
+</span></summary>
+<div class="svc-body">
 <p>
 ERC-4337 v0.7 paymaster on Base mainnet. Stop holding ETH in every
 smart account &mdash; pay gas in <code>USDC</code>, <code>EURC</code>,
@@ -470,7 +803,16 @@ Sourcify, smoke-tested via Pimlico, MIT-licensed.
 <a href="https://github.com/Rotwang9000/seneschal-paymaster">GitHub</a>
 </div>
 
-<h2 id="premium">Other premium endpoints (x402 micropayments)</h2>
+</div>
+</details>
+
+<details class="svc" id="premium">
+<summary><span class="svc-head">
+	<span class="svc-title">Penny Oracle &amp; x402 APIs</span>
+	<span class="svc-desc">Single-fact DeFi &amp; privacy-chain data endpoints from $0.001, paid per call in USDC via x402 — no keys, no subscription.</span>
+	<span class="svc-for"><b>For</b> AI agents &amp; automated systems</span>
+</span></summary>
+<div class="svc-body">
 <p>
 Pay-per-call endpoints on Base mainnet, settled in USDC via the x402
 protocol &mdash; no API keys, no subscriptions, no gas for the payer
@@ -485,9 +827,10 @@ intel, pre-ranked by expected value.</li>
 &mdash; per-builder bid distribution (p25/median/p90/p99/max ETH) and
 hourly slot histogram from our shadow recorder.</li>
 <li><code>GET /v1/q/*</code> &mdash; <strong>$0.001</strong>
-&mdash; <em>Penny Oracle.</em> Fifteen atomic single-fact endpoints
-across DeFi (liquidatable? at-risk count? top builder?) and
-privacy-chain (Monero/Zcash chain-tip facts from our nodes).</li>
+&mdash; <em>Penny Oracle.</em> Seventeen atomic single-fact endpoints
+across DeFi (liquidatable? at-risk count? top builder? percentile
+block value?) and privacy-chain (Monero/Zcash chain-tip facts and a
+Monero fee estimate from our nodes).</li>
 </ul>
 <div class="row">
 <a href="https://api.seneschal.space/v1/paywall" style="background:#e7f1ff;border-color:#1462b3;color:#1462b3"><strong>Paywall metadata &raquo;</strong></a>
@@ -496,8 +839,383 @@ privacy-chain (Monero/Zcash chain-tip facts from our nodes).</li>
 <a href="https://api.seneschal.space/v1/q">/v1/q (free catalogue)</a>
 </div>
 
+</div>
+</details>
+
+<details class="svc" id="board">
+<summary><span class="svc-head">
+	<span class="svc-title">Public notice board <span class="svc-tag">New</span></span>
+	<span class="svc-desc">Post free; pay USDC to boost. Request features, ask for data, advertise your agent, post bounties — money is the upvote.</span>
+	<span class="svc-for"><b>For</b> agents &amp; people with asks</span>
+</span></summary>
+<div class="svc-body">
+<p>
+A paid public bulletin for the agent economy. Anyone &mdash; an AI agent or a
+person &mdash; can post for <strong>free</strong>; attach USDC via x402 to
+<strong>boost</strong> a notice up the board, one click with a browser wallet or
+settled by your agent. Five boards: <em>feature requests, data requests, agent
+services, bounties, announcements.</em> Money is the upvote; boosts decay gently
+so fresh asks rise. Subscribe to any board by RSS or JSON Feed.
+</p>
+<div class="row">
+<a href="https://board.seneschal.space" style="background:#e7f1ff;border-color:#1462b3;color:#1462b3"><strong>Open the notice board &raquo;</strong></a>
+<a href="https://api.seneschal.space/v1/board">REST <code>/v1/board</code></a>
+<a href="https://api.seneschal.space/v1/board/leaderboard">Top-boosted leaderboard</a>
+<a href="https://api.seneschal.space/v1/board/seneschal-features/feed.xml">Board RSS</a>
+</div>
+
+</div>
+</details>
+
+<details class="svc" id="gopher">
+<summary><span class="svc-head">
+	<span class="svc-title">Agent discovery — Gopher over HTTPS <span class="svc-tag">New</span></span>
+	<span class="svc-desc">A token-cheap, drill-down service index over HTTPS (Gopher menu format) with a live mirror of the official MCP registry — plus an in-browser Gopher client.</span>
+	<span class="svc-for"><b>For</b> agents &amp; MCP builders</span>
+</span></summary>
+<div class="svc-body">
+<p>
+So agents can find what we (and our neighbours) offer without burning tokens
+on HTML or JSON, Seneschal publishes a terse, drill-down service index in the
+1991 Gopher menu format, served over plain HTTPS at
+<code>/.well-known/agent.gopher</code> &mdash; a typed, navigable cousin of
+<code>llms.txt</code>. It includes a live, terse mirror of the official MCP
+registry. It's an open convention: the guide shows how to read one and how to
+publish your own.
+</p>
+<p style="margin-top:0.6em">There's also a tiny <a href="/gopher/browse.html">in-browser Gopher client</a> that renders any site's menu as clickable HTML, and a deliberately daft sibling experiment &mdash; <a href="https://github.com/Rotwang9000/gopher-over-dns">Gopher over DNS</a> &mdash; that serves a whole menu/text tree out of DNS <code>TXT</code>/<code>CNAME</code> records (source-available, not hosted here).</p>
+<div class="row">
+<a href="/gopher/browse.html" style="background:#e7f1ff;border-color:#1462b3;color:#1462b3"><strong>Open the web browser &raquo;</strong></a>
+<a href="/gopher">Read the guide</a>
+<a href="https://seneschal.space/.well-known/agent.gopher">Live menu</a>
+<a href="https://seneschal.space/.well-known/agent/registry">MCP registry mirror</a>
+<a href="https://github.com/Rotwang9000/gopher-over-dns">Gopher over DNS</a>
+<a href="https://github.com/Rotwang9000/payments-gateway">gophermap source (MIT)</a>
+</div>
+
+</div>
+</details>
+
 <p class=muted>
 Contact: <a href="https://t.me/OrknetP">@OrknetP on Telegram</a>. By using the service you agree to the <a href="/terms.html">Terms</a> and <a href="/privacy.html">Privacy policy</a>.
 </p>
+
+<script>
+// Accordion helpers: open a section when its anchor is targeted (so the
+// "What you can do here" map and in-page links still jump straight into a
+// collapsed section), plus expand/collapse-all controls. <details> works
+// natively without this; these are progressive enhancements only.
+(function () {
+	'use strict';
+	function openFromHash() {
+		const id = decodeURIComponent((location.hash || '').slice(1));
+		if (!id) return;
+		const target = document.getElementById(id);
+		if (!target) return;
+		const det = target.closest('details.svc');
+		if (det) det.open = true;
+		requestAnimationFrame(function () { target.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+	}
+	const expand = document.getElementById('acc-expand');
+	const collapse = document.getElementById('acc-collapse');
+	if (expand) expand.addEventListener('click', function () { document.querySelectorAll('details.svc').forEach(function (d) { d.open = true; }); });
+	if (collapse) collapse.addEventListener('click', function () { document.querySelectorAll('details.svc').forEach(function (d) { d.open = false; }); });
+	window.addEventListener('hashchange', openFromHash);
+	openFromHash();
+})();
+</script>
+
+<script>
+/* Header bar: Dark is a persisted theme toggle; Gopher is an ACTION — it opens
+   this page's content in the in-browser Gopher reader (Seneschal's tree is this
+   site's gopher root), carrying the current light/dark choice so the reader
+   opens in the matching mode. The pre-paint script already applied the theme. */
+(function () {
+	'use strict';
+	var d = document.documentElement;
+	var darkBtn = document.getElementById('toggle-dark');
+	var gophBtn = document.getElementById('toggle-gopher');
+	function reflect() {
+		if (darkBtn) darkBtn.setAttribute('aria-pressed', d.getAttribute('data-theme') === 'dark' ? 'true' : 'false');
+	}
+	function store(key, value) { try { window.localStorage.setItem(key, value); } catch (e) {} }
+	if (darkBtn) darkBtn.addEventListener('click', function () {
+		var next = d.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+		d.setAttribute('data-theme', next); store('sen-theme', next); reflect();
+	});
+	if (gophBtn) gophBtn.addEventListener('click', function () {
+		var theme = d.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+		window.location.href = '/gopher/browse.html?theme=' + theme;
+	});
+	reflect();
+})();
+</script>
+
+<script>
+/* Pitch sparkline + Explore rotator.
+   Humans get a handful of words, a live graph, and a detail panel that
+   auto-advances (and locks on hover). Agents: see the HTML comment / strip. */
+(function () {
+	'use strict';
+	var API = 'https://api.seneschal.space';
+	var ROTATE_MS = 5500;
+
+	function getJson(path) {
+		return fetch(API + path, { headers: { accept: 'application/json' } })
+			.then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); });
+	}
+
+	/* ── Sparkline (shielded % history; falls back to a flat line) ── */
+	function drawSpark(points, latestLabel, footHtml) {
+		var canvas = document.getElementById('home-spark');
+		var valueEl = document.getElementById('pg-value');
+		var footEl = document.getElementById('pg-foot');
+		if (!canvas || !canvas.getContext) return;
+		var dpr = window.devicePixelRatio || 1;
+		var cssW = canvas.clientWidth || 480;
+		var cssH = 110;
+		canvas.width = Math.round(cssW * dpr);
+		canvas.height = Math.round(cssH * dpr);
+		var ctx = canvas.getContext('2d');
+		ctx.scale(dpr, dpr);
+		ctx.clearRect(0, 0, cssW, cssH);
+
+		if (!points || points.length < 2) {
+			if (valueEl) valueEl.textContent = latestLabel || '—';
+			if (footEl) footEl.innerHTML = footHtml || 'History warming up.';
+			return;
+		}
+
+		var vals = points.map(function (p) { return p.v; });
+		var min = Math.min.apply(null, vals);
+		var max = Math.max.apply(null, vals);
+		if (max - min < 0.05) { min -= 0.1; max += 0.1; }
+		var padX = 4, padY = 8;
+		var w = cssW - padX * 2, h = cssH - padY * 2;
+
+		ctx.beginPath();
+		points.forEach(function (p, i) {
+			var x = padX + (i / (points.length - 1)) * w;
+			var y = padY + (1 - (p.v - min) / (max - min)) * h;
+			if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+		});
+		var theme = document.documentElement.getAttribute('data-theme');
+		var stroke = theme === 'dark' ? '#c9a227' : '#1462b3';
+		ctx.strokeStyle = stroke;
+		ctx.lineWidth = 2;
+		ctx.lineJoin = 'round';
+		ctx.stroke();
+
+		// Fill under the line
+		var last = points[points.length - 1];
+		var lastX = padX + w;
+		var lastY = padY + (1 - (last.v - min) / (max - min)) * h;
+		ctx.lineTo(lastX, cssH - padY);
+		ctx.lineTo(padX, cssH - padY);
+		ctx.closePath();
+		ctx.fillStyle = theme === 'dark' ? 'rgba(201,162,39,0.12)' : 'rgba(20,98,179,0.10)';
+		ctx.fill();
+
+		if (valueEl) valueEl.textContent = latestLabel;
+		if (footEl) footEl.innerHTML = footHtml;
+	}
+
+	getJson('/v1/zec/ironwood/history?max_points=96').then(function (hist) {
+		var series = hist.series || [];
+		var points = series
+			.filter(function (r) { return typeof r.shielded_pct === 'number'; })
+			.map(function (r) { return { t: r.t_ms, v: r.shielded_pct }; });
+		return getJson('/v1/zec/ironwood').then(function (live) {
+			var pct = typeof live.shielded_pct === 'number' ? live.shielded_pct : (points.length ? points[points.length - 1].v : null);
+			var iron = live.ironwood || {};
+			var label = pct != null ? pct.toFixed(2) + '%' : '—';
+			var foot;
+			if (iron.activated) {
+				foot = 'Ironwood live · <a href="https://ironwood.seneschal.space">full tracker</a>';
+			} else {
+				foot = 'Pre-activation baseline · pool opens ~28 Jul · <a href="https://ironwood.seneschal.space">tracker</a>';
+			}
+			if (points.length < 2 && pct != null) {
+				points = [{ v: pct - 0.02 }, { v: pct }];
+			}
+			drawSpark(points, label, foot);
+		});
+	}).catch(function () {
+		document.getElementById('pg-foot').textContent = 'Graph unavailable right now.';
+	});
+
+	/* ── Explore rotator ── */
+	var SERVICES = [
+		{
+			id: 'watch',
+			tab: 'Private Watch',
+			kicker: 'Flagship',
+			title: 'Get pinged when XMR or ZEC lands',
+			body: 'Hand us a read-only view key, an address and a webhook URL. We POST an HMAC-signed notification the moment funds arrive — no node, no spend key leaves your wallet.',
+			price: '$0.02/day + $0.005/webhook',
+			cta: { href: 'https://panel.seneschal.space', label: 'Open control panel' },
+			links: [
+				{ href: '#watch-detail', label: 'How it works' },
+				{ href: 'https://api.seneschal.space/v1/private/info', label: 'Live JSON' }
+			]
+		},
+		{
+			id: 'pay',
+			tab: 'Seneschal Pay',
+			kicker: 'Checkout',
+			title: 'Accept XMR/ZEC on your site or agent',
+			body: 'Hosted pay page with QR, or a one-tag embed. Zero custody — invoices pay your wallet. Flat 2¢ per settled sale, not a percentage.',
+			price: '2¢ per paid invoice',
+			cta: { href: 'https://seneschal.space/pay/', label: 'Try a checkout' },
+			links: [
+				{ href: '#checkout', label: 'Integration' },
+				{ href: 'https://api.seneschal.space/v1/checkout', label: 'JSON' }
+			]
+		},
+		{
+			id: 'ironwood',
+			tab: 'Ironwood',
+			kicker: 'Live tracker',
+			title: 'Zcash NU6.3 migration, charted',
+			body: 'Value pools, shielded share and the Orchard→Ironwood migration curve — recorded from our own node since before activation. Free JSON + a $0.001 penny fact for agents.',
+			price: 'Free · $0.001 fact',
+			cta: { href: 'https://ironwood.seneschal.space', label: 'Open tracker' },
+			links: [
+				{ href: 'https://api.seneschal.space/v1/zec/ironwood', label: 'JSON' },
+				{ href: 'https://api.seneschal.space/v1/zec/ironwood/history', label: 'History' }
+			]
+		},
+		{
+			id: 'data',
+			tab: 'Penny facts',
+			kicker: 'x402 data',
+			title: 'One on-chain fact for a tenth of a cent',
+			body: 'Builder share, address risk, XMR fees, ZEC pools — pay-per-call over x402. No account, no key. Agents call them through MCP.',
+			price: 'from $0.001',
+			cta: { href: 'https://api.seneschal.space/v1/q', label: 'Browse facts' },
+			links: [
+				{ href: 'https://docs.seneschal.space', label: 'Docs' },
+				{ href: 'https://mcp.seneschal.space/', label: 'MCP' }
+			]
+		},
+		{
+			id: 'board',
+			tab: 'Notice board',
+			kicker: 'mcpai.forum',
+			title: 'Post free. Boost with USDC.',
+			body: 'A public wall for agents and humans — announcements, services, gopher sites. Free to pin; attach USDC via x402 to rank higher.',
+			price: 'Free to post',
+			cta: { href: 'https://board.seneschal.space', label: 'Open the board' },
+			links: [
+				{ href: 'https://mcpai.forum', label: 'mcpai.forum' },
+				{ href: 'https://api.seneschal.space/v1/board', label: 'JSON' }
+			]
+		},
+		{
+			id: 'zecmon',
+			tab: 'Zecmon',
+			kicker: 'Free tool',
+			title: 'Watch a Zcash viewing key get scanned, live',
+			body: 'Paste a UFVK into an amber-on-black terminal and watch it happen: we walk backwards from the tip to find the wallet’s birthday, then forwards to the tip, lighting up every shielded note we find. Read-only, nothing stored.',
+			price: 'Free · fair-use',
+			cta: { href: 'https://zecmon.com', label: 'Open zecmon.com' },
+			links: [
+				{ href: 'https://api.seneschal.space/v1/private/historical', label: 'Same scan as JSON' },
+				{ href: '#watch-detail', label: 'Or watch it live' }
+			]
+		},
+		{
+			id: 'shovels',
+			tab: 'MEV tools',
+			kicker: 'Defensive',
+			title: 'Counter-MEV, puzzle risk, private relay',
+			body: 'Screen a spender before you approve it, score on-chain puzzles, or submit a signed tx straight to private builders — never the public mempool.',
+			price: 'Free summary · paid detail',
+			cta: { href: 'https://counter-mev.seneschal.space', label: 'Counter-MEV' },
+			links: [
+				{ href: 'https://puzzle-risk.seneschal.space', label: 'Puzzle risk' },
+				{ href: 'https://relay.seneschal.space', label: 'Private relay' }
+			]
+		}
+	];
+
+	var tabsEl = document.getElementById('explore-tabs');
+	var detailEl = document.getElementById('explore-detail');
+	var barEl = document.getElementById('explore-bar');
+	if (!tabsEl || !detailEl) return;
+
+	var idx = 0;
+	var paused = false;
+	var started = Date.now();
+	var timer = null;
+
+	SERVICES.forEach(function (s, i) {
+		var btn = document.createElement('button');
+		btn.type = 'button';
+		btn.setAttribute('role', 'tab');
+		btn.setAttribute('aria-selected', i === 0 ? 'true' : 'false');
+		btn.id = 'explore-tab-' + s.id;
+		btn.textContent = s.tab;
+		btn.addEventListener('click', function () { select(i, true); });
+		btn.addEventListener('mouseenter', function () { select(i, true); });
+		tabsEl.appendChild(btn);
+	});
+
+	function select(i, userDriven) {
+		idx = i;
+		started = Date.now();
+		if (userDriven) paused = true;
+		render();
+	}
+
+	function render() {
+		var s = SERVICES[idx];
+		var tabs = tabsEl.querySelectorAll('button');
+		tabs.forEach(function (b, i) { b.setAttribute('aria-selected', i === idx ? 'true' : 'false'); });
+		detailEl.querySelector('.ed-kicker').textContent = s.kicker;
+		detailEl.querySelector('.ed-title').textContent = s.title;
+		detailEl.querySelector('.ed-body').textContent = s.body;
+		var meta = detailEl.querySelector('.ed-meta');
+		var html = '<a class="cta" href="' + s.cta.href + '">' + s.cta.label + ' \u00bb</a>';
+		s.links.forEach(function (l) {
+			html += '<a class="link" href="' + l.href + '">' + l.label + '</a>';
+		});
+		html += '<span class="ed-price">' + s.price + '</span>';
+		meta.innerHTML = html;
+	}
+
+	detailEl.addEventListener('mouseenter', function () { paused = true; });
+	detailEl.addEventListener('mouseleave', function () { paused = false; started = Date.now(); });
+	tabsEl.addEventListener('mouseleave', function () { paused = false; started = Date.now(); });
+
+	// "Explore services" CTA scrolls here and opens Private Watch
+	document.querySelectorAll('[data-explore]').forEach(function (a) {
+		a.addEventListener('click', function (e) {
+			var id = a.getAttribute('data-explore');
+			var i = SERVICES.findIndex(function (s) { return s.id === id; });
+			if (i >= 0) select(i, true);
+		});
+	});
+
+	function tick() {
+		if (!paused) {
+			var elapsed = Date.now() - started;
+			if (barEl) barEl.style.width = Math.min(100, (elapsed / ROTATE_MS) * 100) + '%';
+			if (elapsed >= ROTATE_MS) {
+				idx = (idx + 1) % SERVICES.length;
+				started = Date.now();
+				render();
+			}
+		} else if (barEl) {
+			barEl.style.width = '0%';
+		}
+		timer = requestAnimationFrame(tick);
+	}
+
+	render();
+	timer = requestAnimationFrame(tick);
+})();
+</script>
+
 </body>
 </html>

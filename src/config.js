@@ -37,6 +37,32 @@ export const config = Object.freeze({
 	morphoBorrowersPath: resolve(asString('SENESCHAL_MORPHO_BORROWERS', '/opt/mevbot/data/morpho-borrowers-1.json')),
 	sparkBorrowersPath: resolve(asString('SENESCHAL_SPARK_BORROWERS', '/opt/mevbot/data/spark-borrowers.json')),
 	shadowBlocksPath: resolve(asString('SENESCHAL_SHADOW_BLOCKS', '/opt/mevbot/data/shadow-blocks.jsonl')),
+	// Counter-MEV / approval-risk intelligence snapshot. Written by
+	// scripts/counter-mev-scan.js (bot repo); read read-only here to power
+	// the free /v1/counter-mev/summary + the x402 premium feed. Empty/missing
+	// → the endpoints answer with an "empty feed" stub rather than failing.
+	counterMevSnapshotPath: resolve(asString('SENESCHAL_COUNTER_MEV_SNAPSHOT', '/opt/mevbot/data/counter-mev.json')),
+	// Puzzle / bounty contract risk snapshot. Written by
+	// scripts/puzzle-risk-scan.js (bot repo); read read-only here to power
+	// the free /v1/puzzle-risk/summary + lookup and the x402 premium feed.
+	// Empty/missing → the endpoints answer with an "empty feed" stub.
+	puzzleRiskSnapshotPath: resolve(asString('SENESCHAL_PUZZLE_RISK_SNAPSHOT', '/opt/mevbot/data/puzzle-risk.json')),
+
+	// ── Private transaction relay ("Shovel B") ────────────────────────
+	// Forward a user's LOCALLY-signed raw tx only to private block builders
+	// (+ our own rbuilder), never the public mempool, so a sensitive tx (a
+	// bounty/CTF claim, a large approval revoke, a first-touch interaction)
+	// can't be front-run. The user keeps custody — we only ever see signed
+	// bytes. x402PrivateRelayPrice is the per-submission price (falls back to
+	// x402FeedPrice via the gateway if unset). txRelayFlashbotsAuthKey is an
+	// OPTIONAL relay-owned key used only to sign the X-Flashbots-Signature
+	// reputation header (never the user's payload); empty ⇒ unauthenticated
+	// (still accepted, lower priority). TX_RELAY_BUILDERS optionally overrides
+	// the builder set as JSON [{key,name,url,method,auth,ours}].
+	x402PrivateRelayPrice: asString('X402_PRIVATE_RELAY_PRICE', '$0.50'),
+	txRelayTimeoutMs: asInt('TX_RELAY_TIMEOUT_MS', 8_000),
+	txRelayFlashbotsAuthKey: asString('TX_RELAY_FLASHBOTS_AUTH_KEY', ''),
+	txRelayBuildersJson: asString('TX_RELAY_BUILDERS', ''),
 	// SQLite busy-timeout. We don't want a runaway server holding writers
 	// up, so cap at 500 ms then surface a 503.
 	sqliteBusyTimeoutMs: asInt('SENESCHAL_SQLITE_BUSY_TIMEOUT_MS', 500),
@@ -107,6 +133,44 @@ export const config = Object.freeze({
 	// is not currently supported — they share a single tier so agents can
 	// budget a flat per-call cost.
 	x402QPrice: asString('X402_Q_PRICE', '$0.001'),
+	// Tiny writable SQLite that records the x402 demand funnel:
+	// challenges (402s) vs. settlements (paid 200s) per route per UTC
+	// day. Counts only — no IP, no payer, no per-request timestamps —
+	// since this is a privacy service and the analytics DB is read-only.
+	// Lives under the same /var/lib base the watch DB already gets
+	// write access to, so deployments need no extra ReadWritePaths.
+	x402MetricsDbPath: asString('X402_METRICS_DB_PATH', '/var/lib/seneschal-data-api/x402-metrics.db'),
+
+	// ── x402 payer relay (spend a prepaid balance at ANY x402 endpoint) ──
+	// The "spend anywhere" rail: a funded account (private-watch credit meter,
+	// topped up in USDC via x402 or in XMR/ZEC via the receive poller) can ask
+	// us to pay a third-party x402 endpoint from our hot float; we debit the
+	// caller's balance for (amount + fee). Off until L2_PRIVATE_KEY is set —
+	// that signer's USDC on Base IS the float, so keep it small and capped.
+	// The global daily cap below bounds how much the float fronts per UTC day.
+	l2PrivateKey: asString('L2_PRIVATE_KEY', ''),
+	relayMaxPerCallAtomic: asInt('RELAY_MAX_PER_CALL_ATOMIC', 1_000_000),          // $1.00
+	relayMaxPerDayPerWatchAtomic: asInt('RELAY_MAX_PER_DAY_PER_ACCOUNT_ATOMIC', 10_000_000), // $10.00
+	relayMaxPerDayGlobalAtomic: asInt('RELAY_MAX_PER_DAY_GLOBAL_ATOMIC', 25_000_000),        // $25.00 float guard
+	relayFeeFlatAtomic: asInt('RELAY_FEE_FLAT_ATOMIC', 1_000),                     // $0.001 floor
+	relayFeeBps: asInt('RELAY_FEE_BPS', 500),                                      // 5%
+	relayNetwork: asString('RELAY_NETWORK', asString('X402_NETWORK', 'eip155:8453')),
+	relayUsdcAsset: asString('RELAY_USDC_ASSET', '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'),
+	relayPerIpPerMin: asInt('RELAY_PER_IP_PER_MIN', 30),
+	relayAllowHttp: asString('RELAY_ALLOW_HTTP', '') === '1',
+	// Paid public notice board (freemium bulletin; pay-to-rank via x402).
+	// Its own small writable SQLite under the same /var/lib base the watch
+	// + metrics DBs use, so the systemd unit needs no extra ReadWritePaths.
+	// Free reads, free (rate-limited) posts, variable-amount x402 boosts.
+	noticeBoardDbPath: asString('NOTICE_BOARD_DB', '/var/lib/seneschal-data-api/notice-board.db'),
+	noticeBoardFreePostPerIpPerHour: asInt('NOTICE_BOARD_FREE_POST_PER_IP_PER_HOUR', 6),
+	// Operator removal key: DELETE /v1/board/{board}/{id} with header
+	// x-admin-key. Empty disables operator removal (owners can still
+	// withdraw their own notices with the ownerToken).
+	noticeBoardAdminKey: asString('NOTICE_BOARD_ADMIN_KEY', ''),
+	// Human-facing board site — used only to build RSS/JSON feed item
+	// links so subscribers land on the page, not the raw API resource.
+	noticeBoardWebUrl: asString('NOTICE_BOARD_WEB_URL', 'https://board.seneschal.space'),
 	// Privacy-chain JSON-RPC endpoints. When unset the matching
 	// /v1/q/xmr/* and /v1/q/zec/* routes answer HTTP 503 with
 	// `chain_not_configured` rather than silently 502-ing. Defaults
@@ -117,6 +181,11 @@ export const config = Object.freeze({
 	zcashRpcUrl: asString('ZCASH_RPC_URL', 'http://127.0.0.1:8232'),
 	chainCacheTtlMs: asInt('CHAIN_CACHE_TTL_MS', 10_000),
 	chainRpcTimeoutMs: asInt('CHAIN_RPC_TIMEOUT_MS', 4_000),
+	// Ethereum mainnet JSON-RPC for the fee facts (/v1/q/base-fee +
+	// /v1/premium/fee-history.csv — eth_feeHistory reads only, one call
+	// per export). The PublicNode default needs no key; override for a
+	// private endpoint.
+	ethRpcUrl: asString('ETH_RPC_URL', 'https://ethereum-rpc.publicnode.com'),
 
 	// ── Income telemetry ──────────────────────────────────────────────
 	// Drives /v1/stats/income + the `income` block embedded in
@@ -147,6 +216,11 @@ export const config = Object.freeze({
 	// power historical charts. Empty path = "no history yet, frontend
 	// hides the chart".
 	incomeSnapshotsPath: asString('SENESCHAL_INCOME_SNAPSHOTS', '/var/lib/seneschal-income/snapshots.jsonl'),
+	// Path to the JSONL file that scripts/ironwood-poller.mjs appends
+	// ZEC value-pool snapshots to (every 15 min via systemd timer).
+	// Read-only from the REST server; powers the migration-over-time
+	// chart on ironwood.seneschal.space via /v1/zec/ironwood/history.
+	zecHistoryPath: asString('SENESCHAL_ZEC_HISTORY', '/var/lib/seneschal-income/zec-pools.jsonl'),
 
 	// ── Private watch (Phase 2 — view-key payment monitoring) ─────────
 	// The data-api wraps the local NFPT wallet-scanner so agents can

@@ -24,18 +24,22 @@
 		"@x402/evm": "^2.12.0",
 		"@x402/extensions": "^2.12.0",
 		"@x402/fastify": "^2.12.0",
+		"@x402/fetch": "^2.14.0",
 		"@x402/paywall": "^2.12.0",
 		"better-sqlite3": "^12.10.0",
 		"fastify": "^5.8.5",
-		"payments-gateway": "github:Rotwang9000/payments-gateway#c136b53",
-		"viewkey-watch": "github:Rotwang9000/viewkey-watch#14b2c9c",
+		"payments-gateway": "github:Rotwang9000/seneschal-payments-gateway#22d25ad",
+		"viem": "^2.50.4",
+		"viewkey-watch": "github:Rotwang9000/viewkey-watch#6c5b993",
 		"zod": "^4.4.3"
 	},
 	"devDependencies": {
 		"@jest/globals": "^30.1.2",
-		"@x402/fetch": "^2.14.0",
 		"jest": "^30.1.3",
 		"supertest": "^7.1.4"
+	},
+	"overrides": {
+		"ws": "^8.18.0"
 	},
 	"engines": {
 		"node": ">=20.0.0"

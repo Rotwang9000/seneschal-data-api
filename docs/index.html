@@ -109,11 +109,27 @@ to see the data without writing a single line.
 
 <p><strong>How the meter works:</strong> the first $0.10 (paywall on watch creation) buys 5 idle days. After that, top up <strong>any amount</strong> via dedicated paywalled paths: $0.10, $1.00, or $5.00 a pop. Every webhook body carries a <code>credit</code> block so your receiver always knows how much it has left. We&rsquo;ll fire one <code>low_credit</code> warning when you have ~2 idle days remaining, even if no payments have come in.</p>
 
-<p><strong>Pay in privacy coin, not just USDC.</strong> A Monero/Zcash service that only took stablecoins on a transparent chain would be missing the point. So you can top a watch up by sending <strong>XMR or ZEC</strong> directly: <code>POST /v1/private/topup-crypto</code> is free to call and returns a receiving address plus the exact amount to send (Monero uses a unique-amount invoice tag; Zcash uses a memo) at a USD rate locked for the quote window. We detect your payment with the <em>same view-key scanner this product sells</em> &mdash; dogfooding the whole way down &mdash; and we hold only a view key for that wallet, never a spend key. No wallet connection, no x402, no API key.</p>
+<p><strong>Pay in privacy coin, not just USDC.</strong> A Monero/Zcash service that only took stablecoins on a transparent chain would be missing the point. So the <em>entire lifecycle</em> works in coin: <code>POST /v1/private/watch-crypto</code> (free call, no x402) creates the watch <em>and</em> returns a payment quote in one go &mdash; the watch goes live immediately on a small grace credit, and the full credit lands when your XMR/ZEC payment confirms. Existing watches top up the same way via <code>POST /v1/private/topup-crypto</code>: a receiving address plus the exact amount to send (Monero uses a unique-amount invoice tag; Zcash uses a memo) at a USD rate locked for the quote window. We detect your payment with the <em>same view-key scanner this product sells</em> &mdash; dogfooding the whole way down &mdash; and we hold only a view key for that wallet, never a spend key. <strong>No USDC, no EVM wallet, no wallet connection, no API key &mdash; at any step.</strong></p>
+
+<p><strong>Integrate in minutes:</strong> <a href="https://api.seneschal.space/v1/private/snippets">GET /v1/private/snippets</a> (free) returns zero-dependency, copy-paste webhook receivers for Node, Python and PHP with the correct signature header baked in, and <code>POST /v1/private/watch/{id}/test</code> fires a synthetic signed delivery at your endpoint so you can prove your handler works before real money moves.</p>
+
+<p><strong>Sell things, not just watch:</strong> the same watch powers <strong>Seneschal Pay</strong> &mdash; Stripe-style checkout with zero custody. <code>POST /v1/checkout/invoices</code> creates an exact-amount invoice paying <em>your</em> wallet (Monero: unique invoice-tagged amount; Zcash: memo token) with a hosted QR pay page at <code>seneschal.space/pay/#&lt;invoiceId&gt;</code>; we match the payment via your view key, fire <code>invoice_seen</code>/<code>invoice_paid</code> webhooks with your <code>orderId</code> echoed back, and charge a flat $0.02 per sale off the watch meter &mdash; never a percentage. Mint a restricted <em>checkout key</em> and the one-tag embed (<code>seneschal.space/pay/button.js</code>) turns any static page into a shop. <a href="https://api.seneschal.space/v1/checkout">GET /v1/checkout</a> has the full how-to.</p>
 
 <p><strong>Why it&rsquo;s cheap:</strong> small users pay cents per month even with no traffic. Heavy users pay a few dollars even after thousands of webhook deliveries. Compare to a self-hosted full node (~$30/mo VPS + storage), light-wallet subscriptions ($5&ndash;$50/mo), or merchant gateways (1&ndash;2%): the only ones with skin in the game.</p>
 
-<pre><code># 1. Create a watch (one x402 payment of $0.10 seeds $0.10 credit)
+<pre><code># 1. Create a watch — ALL-COIN path (free call; you pay the quote in XMR/ZEC;
+#    live immediately on grace credit; no USDC or EVM wallet ever):
+curl -s https://api.seneschal.space/v1/private/watch-crypto \
+  -X POST -H 'content-type: application/json' \
+  -d '{
+    "chain": "monero",
+    "address": "44AFFq…",
+    "viewKey": "0123…",
+    "webhookUrl": "https://shop.example.com/webhook/xmr"
+  }'
+# -> { watchId, watchToken, webhookSecret, payment:{ payTo, amount, memo, expiresAt } }
+
+# 1b. …or create via x402 (one $0.10 USDC payment — the fee IS your starting credit):
 curl -s https://api.seneschal.space/v1/private/watch \
   -X POST -H 'content-type: application/json' \
   -H 'x-payment: &lt;eip3009 payload, $0.10 USDC on Base&gt;' \
@@ -579,7 +595,7 @@ picking the cheapest viable provider for a liquidation.</p>
 $ curl -s "https://api.seneschal.space/v1/borrowers/0x.../history?protocol=aave&granularity=hour"
 { "address": "0x...", "points": [ ... 168 hourly observations ... ] }</code></pre>
 
-<h2>MCP tool reference</h2>
+<h2 id="mcp">MCP tool reference</h2>
 <p>
 Identical surface to REST: every endpoint has a matching tool with the
 same parameters and same response shape (just wrapped as MCP tool content).
@@ -620,7 +636,7 @@ ranked by expected liquidation value. Honest value-add over the free
 </tr>
 <tr>
 <td><code>GET /v1/premium/builder-stats</code></td>
-<td><strong>$0.10</strong></td>
+<td><strong>$0.05</strong></td>
 <td>Per-builder bid distribution (p25/median/p75/p90/p99/max ETH) plus
 a 24-element hourly slot histogram over a configurable window. Answers
 "what value do I need to land in builder X's bundle right now?" for
@@ -628,7 +644,31 @@ searchers tuning bundle pricing. Sourced from our own shadow recorder
 so it covers every observed slot, not just landed blocks.</td>
 </tr>
 <tr>
-<td><code>GET /v1/q/*</code> (15 endpoints)</td>
+<td><code>GET /v1/premium/counter-mev</code></td>
+<td><strong>$0.05</strong></td>
+<td><strong>Counter-MEV / approval-risk feed.</strong> Uncapped, risk-scored
+set of malicious approval-harvesting spender contracts (the
+<em>JaredFromSubway $7.5M drain</em> pattern — standard ERC-20 approvals,
+not a contract-gate bypass), honeypot/bait tokens (fake fWETH/fUSDC
+lookalikes, Salmonella-style fee-on-transfer &amp; sell-revert traps), and
+live dangling approvals at risk. Filter <code>?category=&amp;min_score=&amp;limit=</code>.
+Free summary + teaser at <code>GET /v1/counter-mev/summary</code>; live
+dashboard at <a href="https://counter-mev.seneschal.space">counter-mev.seneschal.space</a>.</td>
+</tr>
+<tr>
+<td><code>GET /v1/premium/fee-history.csv</code></td>
+<td><strong>$0.05</strong></td>
+<td><strong>Per-block base-fee + blob-fee export</strong> — the
+top-boosted request on the <a href="https://board.seneschal.space">data board</a>,
+shipped. Up to 1024 blocks per call straight from consensus
+(<code>eth_feeHistory</code>): base fee, blob base fee, gas-used ratio
+per block, as CSV or JSON lines (<code>?format=jsonl</code>). Page
+backwards through history with <code>?newest=</code>. The response
+headers include the consensus next-block base-fee projection. Live
+"gas right now" single fact: <code>/v1/q/base-fee</code> ($0.001).</td>
+</tr>
+<tr>
+<td><code>GET /v1/q/*</code> (20 endpoints)</td>
 <td><strong>$0.001</strong></td>
 <td><strong>Penny Oracle.</strong> Atomic single-fact endpoints —
 each answers ONE yes/no or one number, returns in &lt;50 ms, and is
@@ -651,9 +691,24 @@ with an operator-supplied master key. See
 <td><strong>Top up an existing watch (USDC via x402).</strong> Explicit tiers so the x402 paywall can quote each price up front. $0.10 buys ~5 idle days, $1.00 buys ~50, $5.00 buys ~250; <code>topup-custom</code> takes any amount. Body: <code>{watchId, watchToken}</code> (plus <code>amountAtomic</code> for custom).</td>
 </tr>
 <tr>
+<td><code>POST /v1/private/watch-crypto</code></td>
+<td><strong>FREE call<br>(pay in coin)</strong></td>
+<td><strong>Create + fund a watch entirely in XMR/ZEC.</strong> One free call creates the watch <em>and</em> returns a coin payment quote &mdash; no USDC, no EVM wallet, no x402 anywhere. The watch is live immediately on a small grace credit (about a day); the quoted credit lands automatically once your payment confirms. Body: <code>{chain, address, viewKey, webhookUrl, birthdayHeight?, payWith?, amountUsdCents?}</code>. Rate-limited per IP.</td>
+</tr>
+<tr>
 <td><code>POST /v1/private/topup-crypto</code><br><code>GET /v1/private/topup-crypto/:quoteId</code></td>
 <td><strong>FREE quote<br>(pay in coin)</strong></td>
 <td><strong>Top up by paying in Monero/Zcash.</strong> The POST is free and returns a quote &mdash; a receiving address, the exact coin amount to send (Monero: a unique-amount invoice tag; Zcash: a memo), and a USD rate locked for ~15&nbsp;min. Send the payment, then poll the GET (header <code>x-watch-token</code>) until <code>status=settled</code>. We detect it with our own view-key scan and credit the watch after the stated confirmations; we never hold a spend key. Body: <code>{watchId, watchToken, chain, amountUsdCents}</code> ($2&ndash;$500).</td>
+</tr>
+<tr>
+<td><code>GET /v1/private/snippets</code></td>
+<td><strong>FREE</strong></td>
+<td><strong>Copy-paste webhook receivers.</strong> Zero-dependency HMAC-SHA256 verification snippets for Node, Python and PHP with the live signature header baked in (<code>?lang=</code> to narrow), plus create/test instructions.</td>
+</tr>
+<tr>
+<td><code>POST /v1/checkout/invoices</code><br><code>GET /v1/checkout/invoices/:id</code><br><code>POST /v1/checkout/keys</code></td>
+<td><strong>FREE calls<br>($0.02 per paid sale)</strong></td>
+<td><strong>Seneschal Pay &mdash; accept XMR/ZEC on your site/bot/agent, zero custody.</strong> Invoices pay <em>your</em> watched wallet directly (Monero: unique invoice-tagged exact amount; Zcash: memo token) at a rate locked for the TTL, with a hosted QR pay page (<code>seneschal.space/pay/#id</code>) and a one-script-tag embed button. We detect payment via your view key, webhook you (<code>invoice_seen</code>/<code>invoice_paid</code>, orderId echoed), and debit a flat $0.02 off the watch meter. Restricted <em>checkout keys</em> are safe to embed client-side. <a href="https://api.seneschal.space/v1/checkout">Full how-to</a>.</td>
 </tr>
 <tr>
 <td><code>POST /v1/private/historical</code></td>
@@ -670,7 +725,7 @@ with an operator-supplied master key. See
 
 <h3 id="penny-oracle">Penny Oracle — /v1/q/* atomic-fact endpoints</h3>
 <p>
-Eight micro-priced endpoints, all <code>GET</code>, all <strong>$0.001</strong>
+Eighteen micro-priced endpoints, all <code>GET</code>, all <strong>$0.001</strong>
 per call (1/100th of a cent). Each returns a flat object so an agent
 can branch directly on the answer without nested-field gymnastics.
 The free catalogue at <code>GET /v1/q</code> enumerates every question
@@ -687,16 +742,21 @@ and its input parameters.
 <tr><td><code>/v1/q/top-builder</code></td><td><code>window?</code></td><td>Highest-share builder in the named window (<code>24h</code>/<code>7d</code>/<code>30d</code>).</td></tr>
 <tr><td><code>/v1/q/builder-share</code></td><td><code>builder</code>, <code>window?</code></td><td>Slot share of a specific builder (substring match) over the window.</td></tr>
 <tr><td><code>/v1/q/builder-bid</code></td><td><code>builder</code>, <code>pct?</code>, <code>window?</code></td><td>Percentile bid value (in ETH) for that builder over the window. Use <code>pct</code> 25/50/75/90/99.</td></tr>
+<tr><td><code>/v1/q/block-value</code></td><td><code>window?</code>, <code>pct?</code></td><td>Network-wide percentile block value (proposer payment, ETH) across all winning slots in the window &mdash; the "is it worth bundling?" number.</td></tr>
 <tr><td><code>/v1/q/cheapest-flashloan</code></td><td><code>asset</code>, <code>chain?</code></td><td>Cheapest flash-loan provider for that asset on that chain. Defaults to Ethereum mainnet.</td></tr>
 <tr><td><code>/v1/q/data-freshness</code></td><td><code>source</code></td><td>Age in seconds of the freshest row in one of: <code>shadow_blocks</code>, <code>borrower_snapshot</code>, <code>morpho_borrower_snapshot</code>, <code>missed_liquidations</code>, <code>executions</code>.</td></tr>
+<tr><td><code>/v1/q/base-fee</code></td><td>&mdash;</td><td>Ethereum gas right now: latest block&rsquo;s base fee + blob base fee <em>and</em> the consensus-computed next-block projection, from <code>eth_feeHistory</code>. Bulk history: <code>/v1/premium/fee-history.csv</code>.</td></tr>
+<tr><td><code>/v1/q/proposer-payment</code></td><td>&mdash;</td><td>What the proposer of the latest block <em>actually</em> got paid (priority fees + direct coinbase transfers), plus a 1-hour aggregate (mean/median/p90/max). Per-block history: <code>/v1/premium/builder-bids.csv</code>.</td></tr>
 <tr><th colspan="3" style="background:#fff7e6;border-top:2px solid #b35900">Privacy-chain facts &mdash; sourced from Seneschal-operated full nodes</th></tr>
 <tr><td><code>/v1/q/xmr/height</code></td><td>&mdash;</td><td>Current Monero chain height + sync state. Sourced from a synced <code>monerod</code> v0.18 instance.</td></tr>
 <tr><td><code>/v1/q/xmr/mempool</code></td><td>&mdash;</td><td>Number of pending transactions in the Monero mempool right now.</td></tr>
 <tr><td><code>/v1/q/xmr/fee</code></td><td>&mdash;</td><td>Recommended per-byte fee in piconero (also per-kB) so wallets can budget the next-block tx.</td></tr>
+<tr><td><code>/v1/q/xmr/fee-estimate</code></td><td>&mdash;</td><td>Actionable Monero fee estimate: per-byte fee &times; a typical 1500-byte tx, broken out by priority level, in piconero and XMR.</td></tr>
 <tr><td><code>/v1/q/xmr/last-block</code></td><td>&mdash;</td><td>Timestamp + age of the most recent Monero block, plus hash, difficulty, size.</td></tr>
 <tr><td><code>/v1/q/zec/height</code></td><td>&mdash;</td><td>Current Zcash chain height + verification progress + best block hash. Sourced from a synced <code>zebra</code> node.</td></tr>
 <tr><td><code>/v1/q/zec/mempool</code></td><td>&mdash;</td><td>Zcash mempool count + bytes.</td></tr>
 <tr><td><code>/v1/q/zec/last-block</code></td><td>&mdash;</td><td>Timestamp + age of the most recent Zcash block, plus hash, difficulty, size.</td></tr>
+<tr><td><code>/v1/q/zec/pools</code></td><td>&mdash;</td><td>ZEC supply by value pool (transparent / sprout / sapling / orchard / <strong>ironwood</strong> / lockbox) + the NU6.3 &ldquo;Ironwood&rdquo; migration readout &mdash; how much Orchard-protocol value has crossed into the quantum-recoverable pool. Free flavour with context: <code>/v1/zec/ironwood</code>; free 15-min history: <code>/v1/zec/ironwood/history</code>; charts: <a href="https://ironwood.seneschal.space">ironwood.seneschal.space</a>.</td></tr>
 </tbody>
 </table>
 <p>
@@ -717,8 +777,8 @@ Hand-rolled flow:
 # {"found":true,"protocol":"aave","liquidatable":false,"hf":1.03,"debt_usd":24500,"last_seen_ms":1716314400000}</code></pre>
 <p>
 MCP agents can use the single dispatcher tool <code>seneschal_q</code>
-with <code>{question, params}</code> rather than wiring up eight
-separate tool calls. The MCP path is currently free; the HTTP path
+with <code>{question, params}</code> rather than wiring up separate
+tool calls per question. The MCP path is currently free; the HTTP path
 is paywalled.
 </p>
 <p>
@@ -744,7 +804,7 @@ Free metadata endpoint for budgeting before any paid call:
 #    "payTo":"0x46Ba634261566CF242c853d1f49511f9268ba674",
 #    "scheme":"exact (EIP-3009 transferWithAuthorization)",
 #    "routes":[{"endpoint":"GET /v1/premium/opportunities","price":"$0.05",...},
-#              {"endpoint":"GET /v1/premium/builder-stats","price":"$0.10",...},
+#              {"endpoint":"GET /v1/premium/builder-stats","price":"$0.05",...},
 #              {"endpoint":"GET /v1/q/liquidatable","price":"$0.001",...}, … ]}</code></pre>
 <p>
 Agents using <code>x402-axios</code>, <code>x402-fetch</code>,
