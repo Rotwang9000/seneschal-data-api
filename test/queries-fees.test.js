@@ -164,7 +164,9 @@ describe('qBaseFee', () => {
 	test('returns the latest block plus the next-block projection', async () => {
 		const _fetch = mockFetch(cannedResult());
 		const fact = await qBaseFee({}, { rpcUrl: 'http://rpc', nowMs: 1000, _cache: new Map(), _fetch });
+		expect(fact.as_of_ms).toBe(1000);
 		expect(fact.block).toBe(258);
+		expect(fact.source).toBe('eth_feeHistory');
 		expect(fact.base_fee_wei).toBe('960000000');
 		expect(fact.base_fee_gwei).toBeCloseTo(0.96, 6);
 		expect(fact.next_block).toBe(259);
@@ -174,6 +176,22 @@ describe('qBaseFee', () => {
 		expect(fact.history_endpoint).toBe('/v1/premium/fee-history.csv');
 		// The fact asks for exactly one block.
 		expect(_fetch.calls[0].body.params[0]).toBe('0x1');
+	});
+
+	test('blob-less RPC still returns typed as_of_ms, block, source', async () => {
+		const _fetch = mockFetch(cannedResult({ withBlobs: false }));
+		const fact = await qBaseFee({}, { rpcUrl: 'http://rpc', nowMs: 1000, _cache: new Map(), _fetch });
+		expect(fact.as_of_ms).toBe(1000);
+		expect(Number.isInteger(fact.as_of_ms)).toBe(true);
+		expect(fact.block).toBe(258);
+		expect(Number.isInteger(fact.block)).toBe(true);
+		expect(fact.source).toBe('eth_feeHistory');
+		expect(typeof fact.source).toBe('string');
+		expect(fact.blob_base_fee_wei).toBeNull();
+		expect(fact.blob_base_fee_gwei).toBeNull();
+		expect(fact.blob_gas_used_ratio).toBeNull();
+		expect(fact.next_blob_base_fee_wei).toBeNull();
+		expect(fact.next_blob_base_fee_gwei).toBeNull();
 	});
 
 	test('serves from cache inside the TTL, refetches after it', async () => {
