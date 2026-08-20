@@ -44,6 +44,30 @@ const QI = Object.freeze({
 	builder: { type: 'string', description: 'Builder name (substring match).' }
 });
 
+const BASE_FEE_OUTPUT_REQUIRED = Object.freeze(['as_of_ms', 'block', 'source']);
+
+// qFact freezes the descriptor. Copy it so GET /v1/q/base-fee can declare
+// seller-owned `required` on output.schema without mutating frozen objects
+// or the payments-gateway package.
+function withOutputRequired(route, required) {
+	const discovery = route.discovery ?? {};
+	const output = discovery.output ?? {};
+	const schema = output.schema ?? { type: 'object' };
+	return Object.freeze({
+		...route,
+		discovery: Object.freeze({
+			...discovery,
+			output: {
+				...output,
+				schema: {
+					...schema,
+					required: Object.freeze([...required])
+				}
+			}
+		})
+	});
+}
+
 export const PREMIUM_ROUTES = Object.freeze([
 	// === Payments gateway: Private Watch + privacy-chain facts ===
 	...GATEWAY_PREMIUM_ROUTES,
@@ -221,12 +245,12 @@ export const PREMIUM_ROUTES = Object.freeze([
 		outputProps: { as_of_ms: { type: 'integer' }, block: { type: 'integer' }, ts_ms: { type: 'integer' }, proposer_payment_eth: { type: 'number' }, proposer_payment_wei: { type: 'string' }, builder: { type: 'string' }, tx_count: { type: 'integer' }, hour: { type: 'object' }, source_freshness_s: { type: 'integer' }, history_endpoint: { type: 'string' } },
 		outputExample: { as_of_ms: 1765532000000, block: 23012001, ts_ms: 1765531988000, proposer_payment_eth: 0.010354286, proposer_payment_wei: '10354286568285197', builder: 'titan', tx_count: 309, hour: { samples: 291, mean_eth: 0.0182, median_eth: 0.0121, p90_eth: 0.0388, max_eth: 0.41 }, source_freshness_s: 9, history_endpoint: '/v1/premium/builder-bids.csv' }
 	}),
-	qFact('/v1/q/base-fee',            'Single-fact: what does Ethereum mainnet gas cost RIGHT NOW? Returns the latest block\u2019s base fee + blob base fee AND the consensus-computed next-block projection (not a guess — the protocol\u2019s own EIP-1559/4844 arithmetic), straight from eth_feeHistory. Fields: {block, base_fee_gwei, blob_base_fee_gwei, gas_used_ratio, next_base_fee_gwei, next_blob_base_fee_gwei}. Bulk per-block history: /v1/premium/fee-history.csv ($0.05, up to 1024 blocks/call).', {
+	withOutputRequired(qFact('/v1/q/base-fee',            'Single-fact: what does Ethereum mainnet gas cost RIGHT NOW? Returns the latest block\u2019s base fee + blob base fee AND the consensus-computed next-block projection (not a guess — the protocol\u2019s own EIP-1559/4844 arithmetic), straight from eth_feeHistory. Fields: {block, base_fee_gwei, blob_base_fee_gwei, gas_used_ratio, next_base_fee_gwei, next_blob_base_fee_gwei}. Bulk per-block history: /v1/premium/fee-history.csv ($0.05, up to 1024 blocks/call).', {
 		inputSchema: { type: 'object', properties: {} },
 		inputExample: {},
-		outputProps: { as_of_ms: { type: 'integer' }, block: { type: 'integer' }, base_fee_wei: { type: 'string' }, base_fee_gwei: { type: 'number' }, gas_used_ratio: { type: 'number' }, blob_base_fee_wei: { type: 'string' }, blob_base_fee_gwei: { type: 'number' }, blob_gas_used_ratio: { type: 'number' }, next_block: { type: 'integer' }, next_base_fee_gwei: { type: 'number' }, next_blob_base_fee_gwei: { type: 'number' } },
-		outputExample: { as_of_ms: 1765532000000, block: 23012001, base_fee_wei: '747213960', base_fee_gwei: 0.74721396, gas_used_ratio: 0.4993, blob_base_fee_wei: '1', blob_base_fee_gwei: 0.000000001, blob_gas_used_ratio: 0.25, next_block: 23012002, next_base_fee_gwei: 0.747189, next_blob_base_fee_gwei: 0.000000001 }
-	})
+		outputProps: { as_of_ms: { type: 'integer' }, block: { type: 'integer' }, base_fee_wei: { type: 'string' }, base_fee_gwei: { type: 'number' }, gas_used_ratio: { type: 'number' }, blob_base_fee_wei: { type: 'string' }, blob_base_fee_gwei: { type: 'number' }, blob_gas_used_ratio: { type: 'number' }, next_block: { type: 'integer' }, next_base_fee_gwei: { type: 'number' }, next_blob_base_fee_gwei: { type: 'number' }, source: { type: 'string' } },
+		outputExample: { as_of_ms: 1765532000000, block: 23012001, base_fee_wei: '747213960', base_fee_gwei: 0.74721396, gas_used_ratio: 0.4993, blob_base_fee_wei: '1', blob_base_fee_gwei: 0.000000001, blob_gas_used_ratio: 0.25, next_block: 23012002, next_base_fee_gwei: 0.747189, next_blob_base_fee_gwei: 0.000000001, source: 'eth_feeHistory' }
+	}), BASE_FEE_OUTPUT_REQUIRED)
 ]);
 
 /**

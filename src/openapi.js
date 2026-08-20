@@ -42,6 +42,34 @@ export function inputsToParameters(inputs) {
 	});
 }
 
+// Project a seller discovery output schema into the OpenAPI 200 response
+// only when it declares an explicit non-empty `required` array. Missing
+// or property-only schemas keep the former `{ type: 'object' }` so
+// nullable declared scalars cannot fail strict 200 validation. Never
+// infer requiredness from property names. When projecting, copy only
+// the property definitions named by that required array plus the exact
+// required array — optional declared properties stay out of OpenAPI.
+export function responseSchemaFromOutput(schema) {
+	if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+		return { type: 'object' };
+	}
+	if (!Array.isArray(schema.required) || schema.required.length === 0) {
+		return { type: 'object' };
+	}
+	const copy = { ...schema };
+	if (copy.properties && typeof copy.properties === 'object' && !Array.isArray(copy.properties)) {
+		const properties = {};
+		for (const name of schema.required) {
+			if (Object.prototype.hasOwnProperty.call(copy.properties, name)) {
+				properties[name] = copy.properties[name];
+			}
+		}
+		copy.properties = properties;
+	}
+	copy.required = [...schema.required];
+	return copy;
+}
+
 // Hand-rolled request schemas for the POST routes. These mirror the
 // zod validation in the gateway handlers; kept compact deliberately —
 // agents need field names, types and required-ness, not every refine.
@@ -122,12 +150,13 @@ export function buildOpenApiDocument({ x402Cfg, serviceVersion = '1.0.0' }) {
 		const [method, path] = routeKey.split(' ');
 		const lower = method.toLowerCase();
 		const accepts = entry?.accepts ?? {};
+		const schema = responseSchemaFromOutput(entry?.discovery?.output?.schema);
 		const operation = {
 			operationId: routeKey.replace(/[^a-zA-Z0-9]+/gu, '_').replace(/^_+|_+$/gu, ''),
 			summary: (accepts.description ?? '').split('.')[0] || path,
 			description: accepts.description ?? '',
 			responses: {
-				200: { description: 'Paid response', content: { 'application/json': { schema: { type: 'object' } } } },
+				200: { description: 'Paid response', content: { 'application/json': { schema } } },
 				402: { description: 'Payment Required' }
 			},
 			'x-payment-info': {
